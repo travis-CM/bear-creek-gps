@@ -29,6 +29,8 @@ targets:
         UIViewControllerBasedStatusBarAppearance: false
         NSMicrophoneUsageDescription: Say a set out loud to log it.
         NSSpeechRecognitionUsageDescription: Turns what you say into a logged set.
+        NSCameraUsageDescription: Take a photo of a gym machine so you know which one to use.
+        NSPhotoLibraryUsageDescription: Pick a photo of a gym machine from your library.
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
