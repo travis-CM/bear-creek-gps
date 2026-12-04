@@ -1,0 +1,45 @@
+name: Gym Log iPhone app to TestFlight
+# Builds the Gym Log app (source: private repo travis-CM/gym-log, ios/) with GolfHub's App Store Connect key. Runs only on pushes to the gym-log-ios branch; GolfHub builds are untouched.
+on:
+  push:
+    branches: [gym-log-ios]
+    paths: ['gym-log-ios/**', '.github/workflows/gym-log-ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          brew install xcodegen
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1); if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version | tee -a $GITHUB_STEP_SUMMARY
+      - name: Xcode project
+        run: cd gym-log-ios && xcodegen generate
+      - name: Archive, sign and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set +e
+          if [ -z "$ASC_KEY_P8" ]; then echo "App Store Connect key secrets are missing" | tee -a $GITHUB_STEP_SUMMARY; exit 1; fi
+          mkdir -p "$HOME/private_keys"
+          KID=$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')
+          IID=$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')
+          export KEY="$HOME/private_keys/AuthKey_$KID.p8"
+          python3 -c "import os,re,textwrap;k=os.environ['ASC_KEY_P8'];b=re.sub(r'-----[A-Z ]+-----','',k);b=re.sub(r'\\s+','',b);open(os.environ['KEY'],'w').write('-----BEGIN PRIVATE KEY-----\\n'+'\\n'.join(textwrap.wrap(b,64))+'\\n-----END PRIVATE KEY-----\\n')"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$KID" -authenticationKeyIssuerID "$IID")
+          xcodebuild -project gym-log-ios/GymLog.xcodeproj -scheme GymLog -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/GL.xcarchive" archive CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES PROVISIONING_PROFILE_SPECIFIER= > build.log 2>&1
+          rc=$?
+          grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" build.log | sort -u | head -60 | tee -a $GITHUB_STEP_SUMMARY
+          if [ $rc -ne 0 ]; then exit $rc; fi
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/GL.xcarchive" -exportOptionsPlist gym-log-ios/ExportOptions.plist -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}" > export.log 2>&1
+          rc=$?
+          grep -iE "error|EXPORT (SUCCEEDED|FAILED)|Upload|uploaded" export.log | sort -u | head -60 | tee -a $GITHUB_STEP_SUMMARY
+          if [ $rc -ne 0 ]; then grep -vE "^\s*$" export.log | tail -60 | cut -c1-400; fi
+          rm -f "$KEY"
+          exit $rc
