@@ -1,0 +1,271 @@
+import Foundation
+import HealthKit
+import WebKit
+
+// Apple Health link. Writes Gym Log's food, weigh-ins and workouts to Health so other apps (like Crunch) can read them,
+// and reads what the Apple Watch or other apps put in Health (active calories, workouts, weight) to show in Gym Log.
+// Every sample carries a Gym Log sync identifier, and what was written is remembered on the phone, so nothing is written twice.
+final class HealthSync: NSObject, WKScriptMessageHandler {
+    static let shared = HealthSync()
+    private let store = HKHealthStore()
+    weak var webView: WKWebView?
+    private var running = false
+    private var again = false
+    private var pending: DispatchWorkItem?
+
+    private static let central = TimeZone(identifier: "America/Chicago")!
+    private var cal: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = HealthSync.central; return c }
+
+    private func q(_ id: HKQuantityTypeIdentifier) -> HKQuantityType { HKObjectType.quantityType(forIdentifier: id)! }
+    private var shareTypes: Set<HKSampleType> {
+        [q(.dietaryEnergyConsumed), q(.dietaryProtein), q(.dietaryFatTotal), q(.dietaryCarbohydrates), q(.bodyMass), HKObjectType.workoutType()]
+    }
+    private var readTypes: Set<HKObjectType> {
+        [q(.activeEnergyBurned), q(.bodyMass), HKObjectType.workoutType(), q(.dietaryEnergyConsumed), q(.dietaryProtein)]
+    }
+
+    // The page pings "sync" after you save food or a set.
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        schedule(after: 2)
+    }
+
+    func schedule(after seconds: Double) {
+        DispatchQueue.main.async {
+            self.pending?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.start() }
+            self.pending = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+        }
+    }
+
+    private func start() {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        if running { again = true; return }
+        running = true
+        // iOS shows the Health permission sheet only the first time; after that this returns right away.
+        store.requestAuthorization(toShare: shareTypes, read: readTypes) { _, _ in
+            Task {
+                var report: [String: Any] = [:]
+                do { report = try await self.sync() } catch { report = ["ok": false, "error": String(describing: error)] }
+                let extra = await self.readToday()
+                for (k, v) in extra { report[k] = v }
+                self.send(report)
+                DispatchQueue.main.async {
+                    self.running = false
+                    if self.again { self.again = false; self.schedule(after: 3) }
+                }
+            }
+        }
+    }
+
+    // MARK: - Write Gym Log data to Health
+
+    private struct Feed: Decodable {
+        struct Food: Decodable { let id: String; let date: String; let name: String; let amount: String?; let calories: Double?; let protein: Double?; let fat: Double?; let carbs: Double?; let createdAt: String }
+        struct Body: Decodable { let date: String; let weight: Double }
+        struct Session: Decodable { let date: String; let workout: String?; let start: String; let end: String; let sets: Int }
+        let foods: [Food]; let body: [Body]; let sessions: [Session]
+    }
+
+    private func dayString(_ d: Date) -> String {
+        let c = cal.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+    }
+    private func date(_ day: String, hour: Int) -> Date? {
+        let p = day.split(separator: "-").compactMap { Int($0) }
+        guard p.count == 3 else { return nil }
+        return cal.date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: hour))
+    }
+    private func parseTime(_ s: String) -> Date? {
+        let a = ISO8601DateFormatter(); a.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = a.date(from: s) { return d }
+        let b = ISO8601DateFormatter(); b.formatOptions = [.withInternetDateTime]
+        if let d = b.date(from: s) { return d }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "UTC"); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.date(from: s)
+    }
+
+    private let defaults = UserDefaults.standard
+    private func dict(_ key: String) -> [String: String] { defaults.dictionary(forKey: key) as? [String: String] ?? [:] }
+
+    private func sync() async throws -> [String: Any] {
+        let today = Date()
+        let fromDate = cal.date(byAdding: .day, value: -13, to: today)!
+        let from = dayString(fromDate)
+        var req = URLRequest(url: URL(string: "https://\(WebContainer.host)/api/health/feed?from=\(from)")!)
+        req.setValue(DeviceKey.value, forHTTPHeaderField: "x-gym-key")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return ["ok": false, "error": "feed"] }
+        let feed = try JSONDecoder().decode(Feed.self, from: data)
+
+        var wroteFoods = 0, wroteWeights = 0, wroteWorkouts = 0, removed = 0
+
+        // Food: one sample per nutrient, stamped with the food's name.
+        var syncedFoods = dict("hk.foods")   // food id -> day
+        let kinds: [(String, HKQuantityTypeIdentifier, HKUnit, KeyPath<Feed.Food, Double?>)] = [
+            ("cal", .dietaryEnergyConsumed, HKUnit.kilocalorie(), \Feed.Food.calories),
+            ("p", .dietaryProtein, HKUnit.gram(), \Feed.Food.protein),
+            ("f", .dietaryFatTotal, HKUnit.gram(), \Feed.Food.fat),
+            ("c", .dietaryCarbohydrates, HKUnit.gram(), \Feed.Food.carbs)]
+        var samples: [HKSample] = []
+        var newIds: [String: String] = [:]
+        for food in feed.foods where syncedFoods[food.id] == nil {
+            guard let t = parseTime(food.createdAt) else { continue }
+            for (k, id, unit, path) in kinds {
+                guard let v = food[keyPath: path], v > 0 else { continue }
+                let meta: [String: Any] = [HKMetadataKeyFoodType: food.name,
+                                           HKMetadataKeySyncIdentifier: "gymlog-food-\(food.id)-\(k)",
+                                           HKMetadataKeySyncVersion: 1]
+                samples.append(HKQuantitySample(type: q(id), quantity: HKQuantity(unit: unit, doubleValue: v), start: t, end: t, metadata: meta))
+            }
+            newIds[food.id] = food.date
+        }
+        if !samples.isEmpty {
+            try await store.save(samples)
+            for (k, v) in newIds { syncedFoods[k] = v }
+            wroteFoods = newIds.count
+        }
+        // Foods deleted in Gym Log come out of Health too.
+        let liveIds = Set(feed.foods.map(\.id))
+        let gone = syncedFoods.filter { $0.value >= from && !liveIds.contains($0.key) }.map(\.key)
+        if !gone.isEmpty {
+            let syncIds = gone.flatMap { fid in kinds.map { "gymlog-food-\(fid)-\($0.0)" } }
+            let pred = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier, allowedValues: syncIds)
+            for (_, id, _, _) in kinds { _ = try? await deleteObjects(of: q(id), predicate: pred) }
+            for g in gone { syncedFoods[g] = nil }
+            removed = gone.count
+        }
+        defaults.set(syncedFoods, forKey: "hk.foods")
+
+        // Weigh-ins: one per morning, replaced if the number changes.
+        var syncedWeights = dict("hk.weights")  // day -> weight text
+        var wSamples: [HKSample] = []
+        var wNew: [String: String] = [:]
+        for b in feed.body {
+            let text = String(format: "%.1f", b.weight)
+            if syncedWeights[b.date] == text { continue }
+            guard let t = date(b.date, hour: 7) else { continue }
+            let meta: [String: Any] = [HKMetadataKeySyncIdentifier: "gymlog-weight-\(b.date)",
+                                       HKMetadataKeySyncVersion: Int(Date().timeIntervalSince1970)]
+            wSamples.append(HKQuantitySample(type: q(.bodyMass), quantity: HKQuantity(unit: .pound(), doubleValue: b.weight), start: t, end: t, metadata: meta))
+            wNew[b.date] = text
+        }
+        if !wSamples.isEmpty {
+            try await store.save(wSamples)
+            for (k, v) in wNew { syncedWeights[k] = v }
+            wroteWeights = wNew.count
+        }
+        defaults.set(syncedWeights, forKey: "hk.weights")
+
+        // Workouts: one strength workout per day you logged sets, unless the Watch or another app already recorded one then.
+        var syncedWorkouts = dict("hk.workouts")  // day -> "saved" or "watch"
+        for s in feed.sessions {
+            if syncedWorkouts[s.date] != nil { continue }
+            if s.date == dayString(today) && !isFinished(s) { continue }
+            guard let first = parseTime(s.start), let last = parseTime(s.end) else { continue }
+            var start = first.addingTimeInterval(-5 * 60), end = last.addingTimeInterval(2 * 60)
+            if end.timeIntervalSince(start) < 20 * 60 { end = last; start = last.addingTimeInterval(-60 * 60) }  // logged all at once: assume an hour
+            if try await otherWorkout(from: start.addingTimeInterval(-30 * 60), to: end.addingTimeInterval(30 * 60)) {
+                syncedWorkouts[s.date] = "watch"; continue
+            }
+            try await saveWorkout(day: s.date, name: s.workout ?? "Gym Log", start: start, end: end)
+            syncedWorkouts[s.date] = "saved"; wroteWorkouts += 1
+        }
+        defaults.set(syncedWorkouts, forKey: "hk.workouts")
+
+        return ["ok": true, "at": ISO8601DateFormatter().string(from: Date()),
+                "wrote": ["foods": wroteFoods, "weights": wroteWeights, "workouts": wroteWorkouts, "removedFoods": removed]]
+    }
+
+    // Today's session counts once you've been done for an hour (no new sets), so a workout in progress isn't cut short.
+    private func isFinished(_ s: Feed.Session) -> Bool {
+        guard let last = parseTime(s.end) else { return false }
+        return Date().timeIntervalSince(last) > 60 * 60
+    }
+
+    private func deleteObjects(of type: HKObjectType, predicate: NSPredicate) async throws -> Int {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Int, Error>) in
+            store.deleteObjects(of: type, predicate: predicate) { _, n, err in
+                if let err = err { c.resume(throwing: err) } else { c.resume(returning: n) }
+            }
+        }
+    }
+
+    private func otherWorkout(from: Date, to: Date) async throws -> Bool {
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: [])
+        let list = try await samples(of: HKObjectType.workoutType(), predicate: pred, limit: 20)
+        let me = HKSource.default().bundleIdentifier
+        return list.contains { $0.sourceRevision.source.bundleIdentifier != me }
+    }
+
+    private func saveWorkout(day: String, name: String, start: Date, end: Date) async throws {
+        let cfg = HKWorkoutConfiguration()
+        cfg.activityType = .traditionalStrengthTraining
+        cfg.locationType = .indoor
+        let b = HKWorkoutBuilder(healthStore: store, configuration: cfg, device: HKDevice.local())
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            b.beginCollection(withStart: start) { _, err in if let err = err { c.resume(throwing: err) } else { c.resume() } }
+        }
+        let meta: [String: Any] = [HKMetadataKeySyncIdentifier: "gymlog-workout-\(day)", HKMetadataKeySyncVersion: 1,
+                                   HKMetadataKeyWorkoutBrandName: "Gym Log: \(name)", HKMetadataKeyIndoorWorkout: true]
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            b.addMetadata(meta) { _, err in if let err = err { c.resume(throwing: err) } else { c.resume() } }
+        }
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            b.endCollection(withEnd: end) { _, err in if let err = err { c.resume(throwing: err) } else { c.resume() } }
+        }
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            b.finishWorkout { _, err in if let err = err { c.resume(throwing: err) } else { c.resume() } }
+        }
+    }
+
+    private func samples(of type: HKSampleType, predicate: NSPredicate, limit: Int) async throws -> [HKSample] {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<[HKSample], Error>) in
+            let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
+            let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: limit, sortDescriptors: [sort]) { _, res, err in
+                if let err = err { c.resume(throwing: err) } else { c.resume(returning: res ?? []) }
+            }
+            store.execute(query)
+        }
+    }
+
+    // MARK: - Read what the Watch and other apps put in Health
+
+    private func readToday() async -> [String: Any] {
+        var out: [String: Any] = [:]
+        let now = Date()
+        let dayStart = cal.startOfDay(for: now)
+        let me = HKSource.default().bundleIdentifier
+        let todayPred = HKQuery.predicateForSamples(withStart: dayStart, end: now, options: [])
+
+        if let energy = try? await samples(of: q(.activeEnergyBurned), predicate: todayPred, limit: HKObjectQueryNoLimit) {
+            let kcal = energy.compactMap { $0 as? HKQuantitySample }.reduce(0.0) { $0 + $1.quantity.doubleValue(for: .kilocalorie()) }
+            out["activeCalToday"] = Int(kcal.rounded())
+        }
+        if let wk = try? await samples(of: HKObjectType.workoutType(), predicate: todayPred, limit: 10) {
+            out["workoutsToday"] = wk.compactMap { $0 as? HKWorkout }
+                .filter { $0.sourceRevision.source.bundleIdentifier != me }
+                .map { w -> [String: Any] in
+                    var e = 0.0
+                    if let st = w.statistics(for: self.q(.activeEnergyBurned)), let s = st.sumQuantity() { e = s.doubleValue(for: .kilocalorie()) }
+                    return ["app": w.sourceRevision.source.name, "minutes": Int((w.duration / 60).rounded()), "cal": Int(e.rounded()),
+                            "type": w.workoutActivityType == .traditionalStrengthTraining ? "Strength" : (w.workoutActivityType == .functionalStrengthTraining ? "Strength" : "Workout")]
+                }
+        }
+        let weekPred = HKQuery.predicateForSamples(withStart: cal.date(byAdding: .day, value: -7, to: now), end: now, options: [])
+        if let bm = try? await samples(of: q(.bodyMass), predicate: weekPred, limit: 20),
+           let other = bm.compactMap({ $0 as? HKQuantitySample }).first(where: { $0.sourceRevision.source.bundleIdentifier != me }) {
+            out["otherWeight"] = ["lb": (other.quantity.doubleValue(for: .pound()) * 10).rounded() / 10, "app": other.sourceRevision.source.name,
+                                  "day": dayString(other.startDate)]
+        }
+        return out
+    }
+
+    private func send(_ report: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: report), let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async {
+            self.webView?.evaluateJavaScript("window.gymHealth && window.gymHealth(\(json))", completionHandler: nil)
+        }
+    }
+}
