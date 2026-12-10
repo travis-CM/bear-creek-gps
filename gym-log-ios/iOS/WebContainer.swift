@@ -15,6 +15,7 @@ struct WebContainer: UIViewRepresentable {
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.allowsPictureInPictureMediaPlayback = true
         cfg.userContentController.add(HealthSync.shared, name: "health")   // page pings when food or sets change
+        cfg.userContentController.add(ScreenAwake.shared, name: "awake")  // form coach keeps the screen on while filming
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.isOpaque = false
         wv.backgroundColor = UIColor(red: 0.067, green: 0.075, blue: 0.082, alpha: 1)
@@ -85,5 +86,14 @@ struct WebContainer: UIViewRepresentable {
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
             decisionHandler(origin.host == WebContainer.host ? .grant : .prompt)
         }
+    }
+}
+
+/// The form coach films a set with the phone propped up, so the screen must not lock mid-set.
+final class ScreenAwake: NSObject, WKScriptMessageHandler {
+    static let shared = ScreenAwake()
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let on = (message.body as? String) == "on"
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = on }
     }
 }
