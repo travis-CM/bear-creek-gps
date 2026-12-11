@@ -19,7 +19,7 @@ targets:
     info:
       path: iOS/Info.plist
       properties:
-        CFBundleDisplayName: Gym Log
+        CFBundleDisplayName: Forty
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen:
@@ -31,8 +31,8 @@ targets:
         NSSpeechRecognitionUsageDescription: Turns what you say into a logged set.
         NSCameraUsageDescription: Take a photo of a gym machine so you know which one to use.
         NSPhotoLibraryUsageDescription: Pick a photo of a gym machine from your library.
-        NSHealthShareUsageDescription: Gym Log reads your workouts, active calories and weight from Apple Health to show them next to your log.
-        NSHealthUpdateUsageDescription: Gym Log saves your food, water, weigh-ins and workouts to Apple Health so apps like Crunch can use them.
+        NSHealthShareUsageDescription: Forty reads your workouts, active calories and weight from Apple Health to show them next to your log.
+        NSHealthUpdateUsageDescription: Forty saves your food, water, weigh-ins and workouts to Apple Health so apps like Crunch can use them.
         ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: iOS/GymLog.entitlements

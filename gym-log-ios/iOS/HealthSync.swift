@@ -203,7 +203,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
             if try await otherWorkout(from: start.addingTimeInterval(-30 * 60), to: end.addingTimeInterval(30 * 60)) {
                 syncedWorkouts[s.date] = "watch"; continue
             }
-            try await saveWorkout(day: s.date, name: s.workout ?? "Gym Log", start: start, end: end)
+            try await saveWorkout(day: s.date, name: s.workout ?? "Forty", start: start, end: end)
             syncedWorkouts[s.date] = "saved"; wroteWorkouts += 1
         }
         defaults.set(syncedWorkouts, forKey: "hk.workouts")
@@ -242,7 +242,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
             b.beginCollection(withStart: start) { _, err in if let err = err { c.resume(throwing: err) } else { c.resume() } }
         }
         let meta: [String: Any] = [HKMetadataKeySyncIdentifier: "gymlog-workout-\(day)", HKMetadataKeySyncVersion: 1,
-                                   HKMetadataKeyWorkoutBrandName: "Gym Log: \(name)", HKMetadataKeyIndoorWorkout: true]
+                                   HKMetadataKeyWorkoutBrandName: "Forty: \(name)", HKMetadataKeyIndoorWorkout: true]
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             b.addMetadata(meta) { _, err in if let err = err { c.resume(throwing: err) } else { c.resume() } }
         }
