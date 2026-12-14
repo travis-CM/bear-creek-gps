@@ -12,7 +12,7 @@ The repo's SessionStart hook runs `.claude/obscura/setup.sh`, which installs to 
 
 ## Order of tools
 1. **Search:** `bash .claude/obscura/search.sh "query"` (built-in Keenable search; free, no account).
-2. **Read a page:** `~/.obscura/obscura fetch --dump markdown <url>` (or `text`, `links`, `html`).
+2. **Read a page:** `bash .claude/obscura/fetch.sh <url> [markdown|text|links|html]`. It loads fast (no settle wait) and retries with Obscura's full wait (up to 5s) only when the page comes back under 1,500 characters. Raw CLI: `~/.obscura/obscura fetch --dump markdown --wait 0 <url>`.
 3. **Many pages:** `~/.obscura/obscura scrape ...` (see `--help`).
 4. **Interactive (click, fill, screenshot, tabs):** `~/.obscura/obscura mcp` exposes `browser_*` tools over stdio JSON-RPC.
 5. **Fallbacks only** when Obscura fails or is blocked (Cloudflare checks, Amazon, G2): WebSearch/WebFetch, then Firecrawl.
