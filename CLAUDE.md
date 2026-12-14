@@ -29,3 +29,6 @@ Show all times in US Central. Keep replies short.
 
 ## Every task
 Before every task, load the `fable-playbook` skill (`.claude/skills/fable-playbook/SKILL.md`) and follow it: plan, break into steps, check before saying done. Where it and this file differ, this file wins.
+
+## Web search: Obscura (main search engine)
+Use Obscura first for all web search, page reading and scraping, before WebSearch, WebFetch or Firecrawl. It installs itself at session start (`.claude/obscura/setup.sh`). Search with `bash .claude/obscura/search.sh "query"` and read pages with `~/.obscura/obscura fetch --dump markdown <url>`. See `.claude/skills/obscura/SKILL.md`. Logged-in sites still go through Chrome.
