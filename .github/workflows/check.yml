@@ -1,0 +1,36 @@
+name: Check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web-check:
+    name: Web app scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm i --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Bundle is current
+        run: python3 pack.py --check
+
+      - name: Serve the app on port 8766
+        run: |
+          nohup python3 -m http.server 8766 >/dev/null 2>&1 &
+          sleep 2
+          curl -fsS -o /dev/null http://127.0.0.1:8766/
+
+      - name: Run the web scenarios
+        run: node tests/verify.js

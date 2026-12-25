@@ -1,19 +1,52 @@
 // Web-app scenario checks, run in real Chromium (Playwright) against the app served locally.
-// Usage: python3 -m http.server 8766 --directory . &   then   node tests/verify.js
-// Exit code 0 = all passed. Screenshots land next to this file.
+// Usage (from the repo root):
+//   python3 -m http.server 8766 >/dev/null 2>&1 &     (note its PID; kill only that PID afterwards)
+//   NODE_PATH=$(npm root -g) node tests/verify.js
+// External data hosts (Open-Meteo, NWS, USGS elevation, satellite tiles) are answered from the fixtures
+// below, so no scenario depends on the network. Exit code 0 = all passed. Screenshots land next to this file.
 const { chromium, devices } = require('playwright');
 const fs = require('fs'), path = require('path');
 const C = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'course.json'), 'utf8'));
 const W = C.courses.West.holes;
 const tee1 = W[0].line[0];
 const fails = [], logs = [];
+// Fixtures shaped like the real responses the app reads (see loadWx, loadNWS, elevAt and the tile layer in app.js).
+// Times are built from the clock so the hourly window always covers "now".
+const CT_OFF = -6 * 3600e3; // Chicago in CST, the offset the app assumes when it parses times
+const hourStr = k => new Date(Math.floor((Date.now() + CT_OFF) / 3600e3 + k) * 3600e3).toISOString().slice(0, 16);
+const dayStr = k => new Date(Date.now() + CT_OFF + k * 864e5).toISOString().slice(0, 10);
+const OPEN_METEO = () => {
+  const hrs = [...Array(48)].map((_, i) => i - 24);
+  return {
+    latitude: 32.86, longitude: -97.05, utc_offset_seconds: -21600, timezone: 'America/Chicago',
+    current: { time: hourStr(0), temperature_2m: 61.3, relative_humidity_2m: 55, apparent_temperature: 59.8, surface_pressure: 990.4, wind_speed_10m: 9.2, wind_direction_10m: 185, wind_gusts_10m: 15.1, weather_code: 1, precipitation: 0 },
+    hourly: { time: hrs.map(hourStr), temperature_2m: hrs.map(() => 61), wind_speed_10m: hrs.map(() => 9), wind_direction_10m: hrs.map(() => 185), wind_gusts_10m: hrs.map(() => 15), precipitation_probability: hrs.map(() => 5) },
+    daily: { time: [dayStr(0), dayStr(1)], sunrise: [dayStr(0) + 'T07:12', dayStr(1) + 'T07:12'], sunset: [dayStr(0) + 'T17:31', dayStr(1) + 'T17:31'] }
+  };
+};
+const NWS_OBS = () => ({ properties: { timestamp: new Date().toISOString(), temperature: { value: 16.1 }, windSpeed: { value: 14.5 }, windDirection: { value: 170 }, windGust: { value: null }, barometricPressure: { value: 101500 }, relativeHumidity: { value: 52 } } });
+const PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const fixtureFor = host => {
+  if (host === 'api.open-meteo.com') return { contentType: 'application/json', body: JSON.stringify(OPEN_METEO()) };
+  if (host === 'api.weather.gov') return { contentType: 'application/geo+json', body: JSON.stringify(NWS_OBS()) };
+  if (host === 'epqs.nationalmap.gov') return { contentType: 'application/json', body: JSON.stringify({ value: 612.4 }) };
+  if (host === 'server.arcgisonline.com') return { contentType: 'image/png', body: PIXEL_PNG };
+  return null;
+};
 const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' : 'FAIL'} ${name}${info !== undefined ? ' :: ' + JSON.stringify(info) : ''}`); };
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices['iPhone 13'], geolocation: { latitude: tee1[0], longitude: tee1[1] }, permissions: ['geolocation'] });
+  // every external data host is answered locally; anything else still goes to the network
+  await ctx.route('**/*', route => {
+    const u = new URL(route.request().url()); const f = fixtureFor(u.hostname);
+    return f ? route.fulfill({ status: 200, ...f }) : route.continue();
+  });
   const page = await ctx.newPage();
-  const errors = []; const envErr = t => /open-meteo|ERR_FAILED/.test(t);
-  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') { const t = m.type() + ': ' + m.text(); if (!envErr(t)) errors.push(t); } });
+  const errors = [];
+  // a failed load of an external host (not localhost) is the network's problem, not the app's: it is not counted
+  const externalLoadFail = m => /Failed to load resource/.test(m.text()) && !/^https?:\/\/(localhost|127\.0\.0\.1)[:/]/.test(m.location().url || '') && !!m.location().url;
+  page.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !externalLoadFail(m)) errors.push(m.type() + ': ' + m.text()); });
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('dialog', d => d.accept());
   await page.goto('http://localhost:8766/', { waitUntil: 'networkidle' });
