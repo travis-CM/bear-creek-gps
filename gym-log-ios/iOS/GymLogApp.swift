@@ -7,7 +7,7 @@ struct GymLogApp: App {
         WindowGroup {
             WebContainer()
                 .ignoresSafeArea()
-                .background(Color(red: 0.067, green: 0.075, blue: 0.082))
+                .background(Color(red: 0.027, green: 0.047, blue: 0.035))
                 .preferredColorScheme(.dark)
         }
         .onChange(of: phase) { _, now in

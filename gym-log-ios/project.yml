@@ -31,7 +31,7 @@ targets:
         NSSpeechRecognitionUsageDescription: Turns what you say into a logged set.
         NSCameraUsageDescription: Take a photo of a gym machine so you know which one to use.
         NSPhotoLibraryUsageDescription: Pick a photo of a gym machine from your library.
-        NSHealthShareUsageDescription: Forty reads your workouts, active calories and weight from Apple Health to show them next to your log.
+        NSHealthShareUsageDescription: Forty reads your sleep, heart rate variability, resting pulse, workouts, active calories and weight from Apple Health to show them next to your log.
         NSHealthUpdateUsageDescription: Forty saves your food, water, weigh-ins and workouts to Apple Health so apps like Crunch can use them.
         ITSAppUsesNonExemptEncryption: false
     entitlements:
