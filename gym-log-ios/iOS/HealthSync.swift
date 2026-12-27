@@ -3,7 +3,7 @@ import HealthKit
 import WebKit
 
 // Apple Health link. Writes Gym Log's food, water, weigh-ins and workouts to Health so other apps (like Crunch) can read them,
-// and reads what the Apple Watch or other apps put in Health (active calories, workouts, weight) to show in Gym Log.
+// and reads what the Apple Watch or other apps put in Health (active calories, workouts, weight, sleep, HRV, resting pulse) to show in Gym Log.
 // Every sample carries a Gym Log sync identifier, and what was written is remembered on the phone, so nothing is written twice.
 final class HealthSync: NSObject, WKScriptMessageHandler {
     static let shared = HealthSync()
@@ -21,7 +21,8 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         [q(.dietaryEnergyConsumed), q(.dietaryProtein), q(.dietaryFatTotal), q(.dietaryCarbohydrates), q(.bodyMass), q(.dietaryWater), HKObjectType.workoutType()]
     }
     private var readTypes: Set<HKObjectType> {
-        [q(.activeEnergyBurned), q(.bodyMass), HKObjectType.workoutType(), q(.dietaryEnergyConsumed), q(.dietaryProtein)]
+        [q(.activeEnergyBurned), q(.bodyMass), HKObjectType.workoutType(), q(.dietaryEnergyConsumed), q(.dietaryProtein),
+         q(.heartRateVariabilitySDNN), q(.restingHeartRate), HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
     }
 
     // The page pings "sync" after you save food or a set.
@@ -49,6 +50,8 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
                 do { report = try await self.sync() } catch { report = ["ok": false, "error": String(describing: error)] }
                 let extra = await self.readToday()
                 for (k, v) in extra { report[k] = v }
+                let recovery = await self.syncRecovery()
+                for (k, v) in recovery { report[k] = v }
                 self.send(report)
                 DispatchQueue.main.async {
                     self.running = false
@@ -294,6 +297,63 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
                                   "day": dayString(other.startDate)]
         }
         return out
+    }
+
+    // MARK: - Sleep, HRV and resting pulse to Forty
+
+    // The last 14 mornings, one row each. A number Health doesn't have (or won't share) is left out, so it never overwrites a saved one.
+    private func syncRecovery() async -> [String: Any] {
+        let now = Date()
+        var days: [[String: Any]] = []
+        for back in 0..<14 {
+            guard let noon = cal.date(byAdding: .day, value: -back, to: cal.startOfDay(for: now).addingTimeInterval(12 * 3600)) else { continue }
+            let dayStart = cal.startOfDay(for: noon)
+            guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { continue }
+            var row: [String: Any] = [:]
+            // A night belongs to the morning you wake up: 6 PM the evening before to noon.
+            if let h = await sleepHours(from: dayStart.addingTimeInterval(-6 * 3600), to: noon) { row["sleep"] = h }
+            let day = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+            if let list = try? await samples(of: q(.heartRateVariabilitySDNN), predicate: day, limit: HKObjectQueryNoLimit) {
+                let v = list.compactMap { $0 as? HKQuantitySample }.map { $0.quantity.doubleValue(for: .secondUnit(with: .milli)) }
+                if !v.isEmpty { row["hrv"] = Int((v.reduce(0.0, +) / Double(v.count)).rounded()) }
+            }
+            if let list = try? await samples(of: q(.restingHeartRate), predicate: day, limit: 1), let s = list.first as? HKQuantitySample {
+                row["rhr"] = Int(s.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
+            }
+            if row.isEmpty { continue }
+            row["date"] = dayString(noon)
+            days.append(row)
+        }
+        guard !days.isEmpty else { return [:] }
+        var out: [String: Any] = [:]
+        if let first = days.first, first["date"] as? String == dayString(now) { out["recovery"] = first }
+        guard let body = try? JSONSerialization.data(withJSONObject: ["days": days]) else { return out }
+        var req = URLRequest(url: URL(string: "https://\(WebContainer.host)/api/health/daily")!)
+        req.httpMethod = "PUT"
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue(DeviceKey.value, forHTTPHeaderField: "x-gym-key")
+        let saved = (try? await URLSession.shared.data(for: req)).map { ($0.1 as? HTTPURLResponse)?.statusCode == 200 } ?? false
+        out["recoverySaved"] = saved
+        return out
+    }
+
+    // Hours asleep in the window. Watch sleep stages win over plain "asleep" blocks, and overlapping samples count once.
+    private func sleepHours(from: Date, to: Date) async -> Double? {
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: [])
+        let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        guard let list = try? await samples(of: type, predicate: pred, limit: HKObjectQueryNoLimit) else { return nil }
+        let all = list.compactMap { $0 as? HKCategorySample }
+        let stages: Set<Int> = [HKCategoryValueSleepAnalysis.asleepCore.rawValue, HKCategoryValueSleepAnalysis.asleepDeep.rawValue, HKCategoryValueSleepAnalysis.asleepREM.rawValue]
+        let staged = all.filter { stages.contains($0.value) }
+        let use = staged.isEmpty ? all.filter { $0.value == HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue } : staged
+        var total = 0.0
+        var reached = from
+        for s in use.sorted(by: { $0.startDate < $1.startDate }) {
+            let a = max(s.startDate, reached), b = min(s.endDate, to)
+            if b > a { total += b.timeIntervalSince(a); reached = b }
+        }
+        return total > 0 ? (total / 360).rounded() / 10 : nil
     }
 
     private func send(_ report: [String: Any]) {
