@@ -104,9 +104,10 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         let feed = try JSONDecoder().decode(Feed.self, from: data)
 
         var wroteFoods = 0, wroteWeights = 0, wroteWorkouts = 0, wroteWater = 0, removed = 0
+        var failed: [String] = []   // one kind that can't save doesn't stop the others
 
         // Food: one sample per nutrient, stamped with the food's name.
-        var syncedFoods = dict("hk.foods")   // food id -> day
+        var syncedFoods = dict("hk.foods")   // food id -> day and numbers, so an edit goes to Health too
         let kinds: [(String, HKQuantityTypeIdentifier, HKUnit, KeyPath<Feed.Food, Double?>)] = [
             ("cal", .dietaryEnergyConsumed, HKUnit.kilocalorie(), \Feed.Food.calories),
             ("p", .dietaryProtein, HKUnit.gram(), \Feed.Food.protein),
@@ -114,21 +115,25 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
             ("c", .dietaryCarbohydrates, HKUnit.gram(), \Feed.Food.carbs)]
         var samples: [HKSample] = []
         var newIds: [String: String] = [:]
-        for food in feed.foods where syncedFoods[food.id] == nil {
+        let version = Int(Date().timeIntervalSince1970)
+        for food in feed.foods {
+            let stamp = "\(food.date)|\(food.name)|\(food.calories ?? 0)|\(food.protein ?? 0)|\(food.fat ?? 0)|\(food.carbs ?? 0)"
+            if syncedFoods[food.id] == stamp { continue }
             guard let t = parseTime(food.createdAt) else { continue }
             for (k, id, unit, path) in kinds {
                 guard let v = food[keyPath: path], v > 0 else { continue }
                 let meta: [String: Any] = [HKMetadataKeyFoodType: food.name,
                                            HKMetadataKeySyncIdentifier: "gymlog-food-\(food.id)-\(k)",
-                                           HKMetadataKeySyncVersion: 1]
+                                           HKMetadataKeySyncVersion: version]
                 samples.append(HKQuantitySample(type: q(id), quantity: HKQuantity(unit: unit, doubleValue: v), start: t, end: t, metadata: meta))
             }
-            newIds[food.id] = food.date
+            newIds[food.id] = stamp
         }
         if !samples.isEmpty {
-            try await store.save(samples)
-            for (k, v) in newIds { syncedFoods[k] = v }
-            wroteFoods = newIds.count
+            if (try? await store.save(samples)) != nil {
+                for (k, v) in newIds { syncedFoods[k] = v }
+                wroteFoods = newIds.count
+            } else { failed.append("food") }
         }
         // Foods deleted in Gym Log come out of Health too.
         let liveIds = Set(feed.foods.map(\.id))
@@ -156,9 +161,10 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
             wNew[b.date] = text
         }
         if !wSamples.isEmpty {
-            try await store.save(wSamples)
-            for (k, v) in wNew { syncedWeights[k] = v }
-            wroteWeights = wNew.count
+            if (try? await store.save(wSamples)) != nil {
+                for (k, v) in wNew { syncedWeights[k] = v }
+                wroteWeights = wNew.count
+            } else { failed.append("weigh-ins") }
         }
         // A weigh-in taken back in Gym Log comes out of Health too.
         let liveDays = Set(feed.body.map(\.date))
@@ -171,20 +177,21 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         defaults.set(syncedWeights, forKey: "hk.weights")
 
         // Water: one sample per entry, at the time it was logged. Entries undone in Gym Log come out of Health.
-        var syncedWater = dict("hk.water")  // water id -> day
+        var syncedWater = dict("hk.water")  // water id -> day and amount
         let water = feed.water ?? []
         var waterSamples: [HKSample] = []
         var waterNew: [String: String] = [:]
-        for w in water where syncedWater[w.id] == nil && w.ml > 0 {
+        for w in water where w.ml > 0 && syncedWater[w.id] != "\(w.date)|\(w.ml)" {
             guard let t = parseTime(w.createdAt) else { continue }
-            let meta: [String: Any] = [HKMetadataKeySyncIdentifier: "gymlog-water-\(w.id)", HKMetadataKeySyncVersion: 1]
+            let meta: [String: Any] = [HKMetadataKeySyncIdentifier: "gymlog-water-\(w.id)", HKMetadataKeySyncVersion: version]
             waterSamples.append(HKQuantitySample(type: q(.dietaryWater), quantity: HKQuantity(unit: .literUnit(with: .milli), doubleValue: w.ml), start: t, end: t, metadata: meta))
-            waterNew[w.id] = w.date
+            waterNew[w.id] = "\(w.date)|\(w.ml)"
         }
         if !waterSamples.isEmpty {
-            try await store.save(waterSamples)
-            for (k, v) in waterNew { syncedWater[k] = v }
-            wroteWater = waterNew.count
+            if (try? await store.save(waterSamples)) != nil {
+                for (k, v) in waterNew { syncedWater[k] = v }
+                wroteWater = waterNew.count
+            } else { failed.append("water") }
         }
         let liveWater = Set(water.map(\.id))
         let goneWater = syncedWater.filter { $0.value >= from && !liveWater.contains($0.key) }.map(\.key)
@@ -211,7 +218,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         }
         defaults.set(syncedWorkouts, forKey: "hk.workouts")
 
-        return ["ok": true, "at": ISO8601DateFormatter().string(from: Date()),
+        return ["ok": failed.isEmpty, "error": failed.joined(separator: ", "), "at": ISO8601DateFormatter().string(from: Date()),
                 "wrote": ["foods": wroteFoods, "weights": wroteWeights, "workouts": wroteWorkouts, "water": wroteWater, "removedFoods": removed]]
     }
 
@@ -269,6 +276,16 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
 
     // MARK: - Read what the Watch and other apps put in Health
 
+    // Health's own total, which counts a minute once when the iPhone and the Watch both recorded it.
+    private func activeKcal(_ predicate: NSPredicate) async -> Double? {
+        await withCheckedContinuation { (c: CheckedContinuation<Double?, Never>) in
+            let query = HKStatisticsQuery(quantityType: q(.activeEnergyBurned), quantitySamplePredicate: predicate, options: .cumulativeSum) { _, stats, _ in
+                c.resume(returning: stats?.sumQuantity()?.doubleValue(for: .kilocalorie()))
+            }
+            store.execute(query)
+        }
+    }
+
     private func readToday() async -> [String: Any] {
         var out: [String: Any] = [:]
         let now = Date()
@@ -276,10 +293,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         let me = HKSource.default().bundleIdentifier
         let todayPred = HKQuery.predicateForSamples(withStart: dayStart, end: now, options: [])
 
-        if let energy = try? await samples(of: q(.activeEnergyBurned), predicate: todayPred, limit: HKObjectQueryNoLimit) {
-            let kcal = energy.compactMap { $0 as? HKQuantitySample }.reduce(0.0) { $0 + $1.quantity.doubleValue(for: .kilocalorie()) }
-            out["activeCalToday"] = Int(kcal.rounded())
-        }
+        if let kcal = await activeKcal(todayPred) { out["activeCalToday"] = Int(kcal.rounded()) }
         if let wk = try? await samples(of: HKObjectType.workoutType(), predicate: todayPred, limit: 10) {
             out["workoutsToday"] = wk.compactMap { $0 as? HKWorkout }
                 .filter { $0.sourceRevision.source.bundleIdentifier != me }

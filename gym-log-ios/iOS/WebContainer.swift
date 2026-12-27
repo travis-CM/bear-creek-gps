@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UIKit
+import UserNotifications
 
 struct WebContainer: UIViewRepresentable {
     static let host = "gym-log.travis-107.workers.dev"
@@ -16,9 +17,10 @@ struct WebContainer: UIViewRepresentable {
         cfg.allowsPictureInPictureMediaPlayback = true
         cfg.userContentController.add(HealthSync.shared, name: "health")   // page pings when food or sets change
         cfg.userContentController.add(ScreenAwake.shared, name: "awake")  // form coach keeps the screen on while filming
+        cfg.userContentController.add(RestAlert.shared, name: "rest")     // rest timer: seconds left, 0 = cancelled
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.isOpaque = false
-        wv.backgroundColor = UIColor(red: 0.067, green: 0.075, blue: 0.082, alpha: 1)
+        wv.backgroundColor = UIColor(red: 0.027, green: 0.047, blue: 0.035, alpha: 1)
         wv.scrollView.backgroundColor = wv.backgroundColor
         wv.allowsBackForwardNavigationGestures = false
         wv.navigationDelegate = context.coordinator
@@ -27,6 +29,8 @@ struct WebContainer: UIViewRepresentable {
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.pull(_:)), for: .valueChanged)
         wv.scrollView.refreshControl = refresh
         context.coordinator.webView = wv
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.revive),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
         HealthSync.shared.webView = wv
         // The site only answers the phone it paired with (see DeviceKey.swift).
         let props: [HTTPCookiePropertyKey: Any] = [.domain: WebContainer.host, .path: "/", .name: "gymkey",
@@ -41,7 +45,28 @@ struct WebContainer: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         weak var webView: WKWebView?
-        @objc func pull(_ sender: UIRefreshControl) { webView?.reload(); sender.endRefreshing() }
+        private var hasPage = false   // a working page is on screen
+        private var dead = false      // iOS closed the page while the app was in the background
+
+        // Pull down: fetch what's new without reloading the page, so nothing on screen jumps or gets lost.
+        @objc func pull(_ sender: UIRefreshControl) {
+            guard let wv = webView else { sender.endRefreshing(); return }
+            wv.evaluateJavaScript("typeof loadSets === 'function' ? (loadSets(), loadBody(), true) : false") { result, _ in
+                if (result as? Bool) != true { wv.reload() }
+                sender.endRefreshing()
+            }
+        }
+
+        // iOS can close the page to free memory. Load it again; it reopens on the same day, spot and timer.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            hasPage = false
+            UIApplication.shared.isIdleTimerDisabled = false
+            if UIApplication.shared.applicationState == .background { dead = true }
+            else { webView.load(URLRequest(url: WebContainer.home)) }
+        }
+        @objc func revive() {
+            if dead { dead = false; webView?.load(URLRequest(url: WebContainer.home)) }
+        }
 
         // The app's own pages and the videos inside it stay in the app; other links open in Safari.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -67,6 +92,7 @@ struct WebContainer: UIViewRepresentable {
         private var triedSaved = false
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if (error as NSError).code == NSURLErrorCancelled { return }
+            if hasPage { return }   // keep the page he is using
             if !triedSaved {
                 triedSaved = true
                 webView.load(URLRequest(url: WebContainer.home, cachePolicy: .returnCacheDataDontLoad, timeoutInterval: 10))
@@ -77,6 +103,7 @@ struct WebContainer: UIViewRepresentable {
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             triedSaved = false
+            hasPage = true
             HealthSync.shared.schedule(after: 1)   // sync with Apple Health once the page is up, and show what Health has
         }
 
@@ -95,5 +122,37 @@ final class ScreenAwake: NSObject, WKScriptMessageHandler {
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         let on = (message.body as? String) == "on"
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = on }
+    }
+}
+
+/// "Rest is over" with a sound, even with the phone locked. The page can't make one itself on iOS.
+final class RestAlert: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+    static let shared = RestAlert()
+    private var turn = 0   // the newest message wins if he taps Done while iOS is still answering
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.removePendingNotificationRequests(withIdentifiers: ["rest"])
+        turn += 1
+        let mine = turn
+        guard let seconds = (message.body as? NSNumber)?.doubleValue, seconds >= 1 else { return }
+        let end = Date().addingTimeInterval(seconds)
+        center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            DispatchQueue.main.async {
+                let left = end.timeIntervalSinceNow
+                guard ok, mine == self.turn, left > 0.5 else { return }
+                let note = UNMutableNotificationContent()
+                note.title = "Rest is over"
+                note.sound = .default
+                let when = UNTimeIntervalNotificationTrigger(timeInterval: left, repeats: false)
+                center.add(UNNotificationRequest(identifier: "rest", content: note, trigger: when), withCompletionHandler: nil)
+            }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 }
