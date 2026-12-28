@@ -551,6 +551,8 @@ function scored(st) { return !!st && (st.done || st.manual); }
 function unscored() { return S.order.filter(n => !scored(S.holes[n])); }
 function scoreAnswered(n) { if (S.pendingScore === n) S.pendingScore = null; if (pendingScore === n) pendingScore = null; } // no reminder or late prompt for a hole that has its score
 function closeHole(st) { st.done = true; if (!st.endTs) st.endTs = Date.now(); }
+let movedAt = 0; // the round just moved on: the second half of a double tap must not land on the next hole's shot buttons
+function dockShot(...a) { if (Date.now() - movedAt < 500) return; logShot(...a); }
 function completeHole() {
   if (S.ended) { tab = 'card'; render(); return; }
   const n = viewHole, st = hs(n);
@@ -559,7 +561,7 @@ function completeHole() {
   if (n !== S.cur) { save(); render(); return; } // scoring a hole you browsed to: record it, but the round stays where it is
   const i = S.order.indexOf(n);
   if (i === S.order.length - 1) { save(); if (unscored().length) { render(); askFinish(); } else finishRound(); return; }
-  const nx = S.order[i + 1]; S.cur = nx; viewHole = nx; target = null; manualMe = null; tapMode = 'target';
+  const nx = S.order[i + 1]; S.cur = nx; viewHole = nx; target = null; manualMe = null; tapMode = 'target'; movedAt = Date.now();
   const ns = hs(nx); if (!ns.startTs) ns.startTs = Date.now();
   save(); render(); fitHole(true);
 }
@@ -1114,8 +1116,8 @@ function renderHole() {
   const doneQ = !st.done ? '' : st.manual ? `Scored ${h.par + r}. Shots won't change it` : `Hole ${n} is finished. A tap <b>adds a stroke</b>`;
   const dockHtml = S.preview ? `<div class="two"><button class="pri" onclick="endPreview()">${ic('left')}Back to round setup</button></div>`
     : S.ended ? `<div class="two"><button class="line" onclick="leaveRound()">New round</button><button class="pri" onclick="tab='card';render()">Final card</button></div>` // a stray tap must not add strokes to a finished round
-    : S.mode === 'scramble' ? `<div class="q">${doneQ || `Stroke <b>${counted(st) + 1}</b>: whose shot was used?`}</div><div class="players">${go}${team().map(i => { const p = golfer(i); return `<button class="${/\S{8}/.test(p) ? 'lng' : ''}" aria-label="Use ${esc(p)}'s shot" onclick="logShot(${n},${i})"><span>${esc(p.trim().split(/\s+/)[0])}</span>${/\s/.test(p.trim()) ? `<span class="sn">${esc(p.trim().split(/\s+/).slice(1).join(' '))}</span>` : ''}</button>`; }).join('')}</div>`
-    : `<div class="q">${doneQ || `Hole ${n}, stroke <b>${counted(st) + 1}</b>`}</div><div class="players">${go}<button class="pri" onclick="logShot(${n},null)">${ic('plus')}Shot</button><button class="pen" onclick="logShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">${ic('plus')}Penalty</button></div>`;
+    : S.mode === 'scramble' ? `<div class="q">${doneQ || `Stroke <b>${counted(st) + 1}</b>: whose shot was used?`}</div><div class="players">${go}${team().map(i => { const p = golfer(i); return `<button class="${/\S{8}/.test(p) ? 'lng' : ''}" aria-label="Use ${esc(p)}'s shot" onclick="dockShot(${n},${i})"><span>${esc(p.trim().split(/\s+/)[0])}</span>${/\s/.test(p.trim()) ? `<span class="sn">${esc(p.trim().split(/\s+/).slice(1).join(' '))}</span>` : ''}</button>`; }).join('')}</div>`
+    : `<div class="q">${doneQ || `Hole ${n}, stroke <b>${counted(st) + 1}</b>`}</div><div class="players">${go}<button class="pri" onclick="dockShot(${n},null)">${ic('plus')}Shot</button><button class="pen" onclick="dockShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">${ic('plus')}Penalty</button></div>`;
   const shots = st.shots.map((s, i) => {
     const k = st.shots.slice(0, i + 1).filter(x => !x.g || x.g.counts).length, dd = shotDist(n, i);
     return s.g ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(s.g.kind)}${s.g.note ? ' — ' + esc(s.g.note) : ''}${s.p != null && S.mode === 'scramble' ? ' · ' + esc(golfer(s.p)) : ''}${s.g.counts ? ' <b>(+1 stroke)</b>' : ''}</span><button class="x" aria-label="Delete shot" onclick="delShot(${n},${i})">${ic('x')}</button></div>`
@@ -1163,7 +1165,7 @@ $('#main').addEventListener('scroll', e => { // once the digits start to slide o
 function strokesOf(n) { const st = hs(n); return st.done || st.manual ? H(n).par + (rel(n) || 0) : counted(st); } // the one stroke count the dock, the stepper and the finish sheet show
 function finishSheet() { // two taps to close a hole from anywhere on the page; if GPS moves on to the next hole while this is open, the buttons only close it
   const n = viewHole, st = hs(n), h = H(n), k = strokesOf(n), set = st.done || st.manual, t0 = Date.now(), go = f => `if(Date.now()-${t0}<500)return;const v=viewHole;closeModal();if(v===${n})${f}`; // a double tap on Finish must not land on Complete
-  modal(`<h3>Finish hole ${n}</h3><div class="score plain"><button class="pm" aria-label="One stroke fewer" onclick="bump(-1);finishSheet()">${ic('minus')}</button><div class="val"><div class="rel ${set ? relCls(rel(n)) : ''}">${k}</div><div class="cap">${!k ? 'No shots logged yet. Par ' + h.par : (k === 1 ? 'stroke' : 'strokes') + ' on a par ' + h.par}</div></div><button class="pm" aria-label="One stroke more" onclick="bump(1);finishSheet()">${ic('plus')}</button></div>
+  modal(`<h3>Finish hole ${n}</h3><div class="score plain"><button class="pm" aria-label="One stroke fewer" onclick="if(viewHole===${n}){bump(-1);finishSheet()}else closeModal()">${ic('minus')}</button><div class="val"><div class="rel ${set ? relCls(rel(n)) : ''}">${k}</div><div class="cap">${!k ? 'No shots logged yet. Par ' + h.par : (k === 1 ? 'stroke' : 'strokes') + ' on a par ' + h.par}</div></div><button class="pm" aria-label="One stroke more" onclick="if(viewHole===${n}){bump(1);finishSheet()}else closeModal()">${ic('plus')}</button></div>
     <button class="pri wide go" onclick="${go('completeHole()')}">${st.done ? 'Save and next' : 'Complete hole ' + n}</button>
     ${st.done || !gimmeLabel(n, st) ? '' : `<button class="line wide" onclick="${go('gimme()')}">${gimmeLabel(n, st)}</button>`}
     <div class="row foot"><button class="line" onclick="closeModal()">Not yet</button><button class="line" onclick="${go('showScore()')}">Shots and stats</button></div>`);

@@ -13,7 +13,7 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   if (u.searchParams.has('live')) { e.respondWith(fetch(e.request, {cache: 'no-store'})); return; } // the Update button asks the server or nobody; it saves the files itself once all of them arrived
   const key = u.origin + u.pathname; // one cache entry per file, whatever the ?v= / ?u= query
-  const net = fetch(e.request, {cache: 'no-store'}).then(r => { if (r.ok) { const cp = r.clone(); caches.open(V).then(c => c.put(key, cp)).catch(() => {}); } return r; });
+  const net = fetch(e.request, {cache: 'no-store'}).then(async r => { if (r.ok) { const cp = r.clone(); await r.clone().arrayBuffer(); /* the whole file, not just its headers: a stalled download must lose to the saved copy */ caches.open(V).then(c => c.put(key, cp)).catch(() => {}); } return r; });
   // slow or offline: the saved copy; nothing saved yet: keep waiting for the network instead of failing
   const saved = () => caches.match(key).then(r => r || (nav ? caches.match('index.html').then(x => x || net) : net));
   if (!nav && Date.now() < slowUntil) { e.respondWith(caches.match(key).then(r => r || net)); e.waitUntil(net.catch(() => {})); return; }
