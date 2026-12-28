@@ -68,8 +68,8 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   // 2: 5 shots then auto-advance with "Later": hole still counts
   r = await run(() => { for (let i = 0; i < 5; i++) logShot(2, null, 'Drive'); advanceFrom(2); const prompt = !!document.querySelector('#modal .sheet'); closeModal(); return { done: S.holes[2].done, tot: totals(), prompt, cur: S.cur, view: viewHole }; });
   ok('advance with 5 shots logged: done, counted in totals, prompt shown', r.done === true && r.tot.thru === 2 && r.tot.r === -1 && r.prompt && r.cur === 3, r);
-  // 3: complete a browsed hole: round does not move or end
-  r = await run(() => { goHole(18, false); completeHole(); const a = { ended: !!S.ended, cur: S.cur, view: viewHole }; goHole(5, false); completeHole(); return { ...a, cur2: S.cur, done5: S.holes[5].done }; });
+  // 3: complete a browsed hole (a ± of 0 = par entered first; an empty hole asks instead, see scenario L): round does not move or end
+  r = await run(() => { goHole(18, false); bump(0); completeHole(); const a = { ended: !!S.ended, cur: S.cur, view: viewHole }; goHole(5, false); bump(0); completeHole(); return { ...a, cur2: S.cur, done5: S.holes[5].done }; });
   ok('complete 18 while on 3: not ended; complete 5: cur stays 3, 5 marked done', !r.ended && r.cur === 3 && r.cur2 === 3 && r.done5, r);
   // 4: goBackTo undoes timestamps
   r = await run(() => { goHole(3, true); S.holes[3] = { shots: [], adj: null, done: false, gpsIn: 1000, startTs: 1000 }; advanceFrom(3); S.holes[3].gpsOut = 2000; const nx = S.cur; const before = { nxStart: S.holes[nx].startTs }; goBackTo(3); return { before, gpsOut: S.holes[3].gpsOut, done3: S.holes[3].done, nxStart: S.holes[nx].startTs, cur: S.cur, nx }; });
@@ -183,6 +183,135 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   // 17: service worker + precache
   r = await run(async () => { const reg = await navigator.serviceWorker.getRegistration(); const keys = await caches.keys(); const vk = keys.find(k => /^bcgps-v\d+$/.test(k)); const c = await caches.open(vk || 'bcgps-v0'); const ks = (await c.keys()).map(q => new URL(q.url).pathname); return { active: !!(reg && reg.active), keys, hasVendor: ks.some(k => k.endsWith('vendor/leaflet.js')), hasApp: ks.some(k => k.endsWith('/app.js')), hasTcc: ks.some(k => k.endsWith('/dem_tcc.bin')), hasLk: ks.some(k => k.endsWith('/dem_lk.bin')), count: ks.length }; });
   ok('SW active, versioned precache holds vendor + app.js + dem_tcc.bin + dem_lk.bin', r.active && r.hasVendor && r.hasApp && r.hasTcc && r.hasLk, r);
+
+  // ===== 2026-12 audit fixes =====
+  const kiowa = (mode = 'solo') => run(m => { closeModal(); S = null; window.confirm = () => true; localStorage.removeItem('bcgps_rounds_v1'); pref.course = 'Kiowa'; pref.tee = 'Green'; pref.mode = m; pref.start = 1; pref.players = ['Travis', 'Chris', 'Drew', 'Sam']; gps = null; gpsCand = null; startRound(); }, mode);
+  // K: a score entered with ± or the prompt is final on a finished hole
+  await kiowa('scramble');
+  r = await run(() => { const sc = n => H(n).par + rel(n), out = {};
+    bump(1); bump(1); completeHole(); goHole(1, false); out.start = sc(1);
+    logShot(1, 0, null, { kind: 'String', note: '', counts: false }); out.gimmick = sc(1);
+    logShot(1, 0, 'Drive'); out.shot = sc(1); delShot(1, 1); out.del = sc(1); delShot(1, 0); out.delGimmick = sc(1); gimme(); out.gimme = sc(1);
+    goHole(2, false); logShot(2, 0); logShot(2, 1); logShot(2, 2); advanceFrom(2); setHoleScore(2, 5); out.prompt = sc(2); goHole(2, false); delShot(2, 0); out.promptDel = sc(2); bcNative.cmd('undo', 2); out.promptUndo = sc(2);
+    return { ...out, tot: totals() }; });
+  ok('± and prompt scores survive gimmick, extra shot, shot delete, gimme and undo', ['start', 'gimmick', 'shot', 'del', 'delGimmick', 'gimme'].every(k => r[k] === 6) && r.prompt === 5 && r.promptDel === 5 && r.promptUndo === 5 && r.tot.str === 11 && r.tot.thru === 2, r);
+  r = await run(() => { goHole(3, true); bump(1); logShot(3, 0, null, { kind: 'Kick', note: '', counts: false }); const keep = rel(3); logShot(3, 0); const live = rel(3); goHole(5, false); for (let i = 0; i < 9; i++) bump(-1); const floor = H(5).par + rel(5); S.holes[5] = undefined; delete S.holes[5]; return { keep, live, par: H(3).par, floor }; });
+  ok('on a hole still being played: a free gimmick keeps the ±, a real stroke takes over; ± cannot go below 1', r.keep === 1 && r.live === 1 - r.par && r.floor === 1, r);
+  // L: Complete / Gimme on an empty hole ask; nothing is booked; the pick closes the hole and moves on
+  await kiowa();
+  r = await run(() => { const sheet = () => (document.querySelector('#modal .sheet') || {}).textContent || '', out = {};
+    completeHole(); out.sheet = /Hole 1: what was your score/.test(sheet()); out.par = document.querySelector('#modal .scores .pri').textContent; out.thru0 = totals().thru; out.cur0 = S.cur;
+    closeModal(); out.afterCancel = [S.cur, totals().thru, S.holes[1].done];
+    completeHole(); setHoleScore(1, 5, true); out.pick = [S.cur, viewHole, totals().str, sheet() === ''];
+    gimme(); out.gSheet = /Hole 2: what/.test(sheet()); setHoleScore(2, 4, true); out.g = [S.cur, totals().str];
+    bump(1); out.label = document.querySelector('#scoreCard').textContent; gimme(); out.gManual = [S.cur, H(3).par + rel(3), S.holes[3].shots.length]; // hole 3 set by ±: closed as it is
+    logShot(4, null); logShot(4, null); gimme(); out.gStrokes = [S.cur, counted(S.holes[4])]; return out; });
+  ok('Complete on an empty hole prompts with par marked; Cancel books nothing; a pick advances', r.sheet && /^4Par/.test(r.par) && r.thru0 === 0 && r.cur0 === 1 && r.afterCancel[0] === 1 && r.afterCancel[1] === 0 && !r.afterCancel[2] && r.pick[0] === 2 && r.pick[1] === 2 && r.pick[2] === 5 && r.pick[3], r);
+  ok('Gimme: empty hole asks, a ± score is closed unchanged (and the button says so), strokes get +1', r.gSheet && r.g[0] === 3 && r.g[1] === 9 && /Gimme: close hole 3 with your/.test(r.label) && r.gManual[0] === 4 && r.gManual[2] === 0 && r.gStrokes[0] === 5 && r.gStrokes[1] === 3, r);
+  r = await run(() => { goHole(4, false); const lab = document.querySelector('#scoreCard').textContent, q = document.querySelector('#holeDock').textContent; let asked = ''; window.confirm = m => { asked = m; return false; }; gimme(); const no = counted(S.holes[4]); window.confirm = () => true; gimme(); return { lab: /add a stroke to finished hole 4/.test(lab), q: /adds a stroke/.test(q), asked, no, yes: counted(S.holes[4]), cur: S.cur }; });
+  ok('Gimme on a finished hole says so and asks first; the round stays put', r.lab && r.q && /already finished with 3/.test(r.asked) && r.no === 3 && r.yes === 4 && r.cur === 5, r);
+  r = await run(() => { goHole(4, false); while (S.holes[4].shots.length) delShot(4, 0); const a = { rel: rel(4), done: S.holes[4].done, banner: document.querySelector('#banner').textContent }; window.confirm = () => false; logShot(4, null); delShot(4, 0); const kept = S.holes[4].shots.length; window.confirm = () => true; delShot(4, 0); return { ...a, kept }; });
+  ok('a finished hole whose last shot is deleted has no score (not a par); deleting asks first', r.rel === null && r.done === false && /Hole 4 has no score yet/.test(r.banner) && r.kept === 1, r);
+  // M: moving on with "make current": forward closes and asks, backward does neither; a 9 can be picked and is highlighted
+  r = await run(() => { const sheet = () => !!document.querySelector('#modal .sheet'), out = {}; goHole(5, true); logShot(5, null); logShot(5, null); goHole(4, true); out.back = [S.holes[5].done, sheet()]; goHole(5, true); out.empty = sheet();
+    for (let i = 0; i < 7; i++) logShot(5, null); goHole(7, true); out.fwd = [S.holes[5].done, sheet(), document.querySelector('#modal .scores .pri').textContent, /Still on 5/.test(document.querySelector('#modal').textContent)]; closeModal(); out.thru = totals().thru;
+    tab = 'card'; logShot(7, null); render(); const row = [...document.querySelectorAll('table.rnd tr')].find(t => t.cells[0].textContent === '7'); out.row = row.cells[4].textContent + '|' + row.cells[5].textContent; const nv = navigator.share; let txt = ''; Object.defineProperty(navigator, 'share', { value: o => { txt = o.text; return Promise.resolve(); }, configurable: true }); shareCard(); out.share7 = /#7 /.test(txt); out.share5 = /#5 par \d: 9 /.test(txt); tab = 'hole'; render(); return out; });
+  ok('leaving a hole with strokes: forward counts it and asks, backward leaves it open; an empty hole is not asked about', r.back[0] === false && !r.back[1] && !r.empty && r.fwd[0] === true && r.fwd[1] && /^9/.test(r.fwd[2]) && r.fwd[3], r);
+  ok('a hole still being played shows its strokes, no ± and is not shared', r.row === '1…|' && !r.share7 && r.share5, r);
+  // N: armed map taps do not survive a hole or tab change
+  r = await run(() => { const out = {}; tapMode = 'pin'; stepHole(1); out.step = tapMode; onMapTap([33.57, -97.017]); out.pin = !!hs(viewHole).pin; tapMode = 'me'; document.querySelector('#tabs [data-t=card]').click(); document.querySelector('#tabs [data-t=hole]').click(); out.tab = tapMode;
+    const c = S.cur; viewHole = c; tapMode = 'pin'; advanceFrom(c); closeModal(); out.adv = tapMode; tab = 'pins'; render(); document.querySelector('.pinrow button[aria-label="Place the pin on the map"]').click(); out.fromPins = [tab, tapMode, viewHole]; tapMode = 'target'; target = null; return out; });
+  ok('Set pin / Me disarmed by a hole change, tab change and auto-advance; the Pins button still arms it', r.step === 'target' && !r.pin && r.tab === 'target' && r.adv === 'target' && r.fromPins.join() === 'hole,pin,1', r);
+  // O: tees, format and names can be corrected mid-round with every score kept
+  await kiowa('scramble');
+  r = await run(() => { setHoleScore(1, 5); goHole(2, true); logShot(2, 1); logShot(2, 2); tab = 'card'; setOpen = true; render(); const before = totals().str, y0 = H(1).yds[tee()];
+    [...document.querySelectorAll('#roundSet .tees button')].find(b => /Silver/.test(b.textContent)).click(); const out = { y0, y1: H(1).yds[tee()], open: document.querySelector('#roundSet').open };
+    const inp = document.querySelectorAll('#roundSet input')[1]; inp.value = 'Mike '; inp.dispatchEvent(new Event('input')); inp.dispatchEvent(new Event('change')); setMode('solo'); out.solo = counted(S.holes[2]); setMode('scramble');
+    const st = JSON.parse(localStorage.getItem('bcgps_rounds_v1'))[S.id]; out.saved = [st.tee, st.players[1], st.holes[1].adj, st.holes[2].shots.length]; tab = 'hole'; render(); out.dock = document.querySelector('#holeDock').textContent; out.after = totals().str; out.before = before; S.players = ['', '', '', '']; render(); out.blank = document.querySelectorAll('#holeDock .players button').length; return out; });
+  ok('tee, name and format edited mid-round: scores and shots kept, saved, shown', r.y0 !== r.y1 && r.open && r.saved.join() === 'Silver,Mike,1,2' && r.solo === 2 && r.after === r.before && /Mike/.test(r.dock) && r.blank === 5, r);
+  // P: finishing names what is missing, offers the hole, and lands on the final card
+  await kiowa();
+  r = await run(() => { const T = () => document.querySelector('#modal').textContent, out = {}; for (let n = 1; n <= 17; n++) { if (n === 3 || n === 7) continue; setHoleScore(n, H(n).par); } goHole(7, false); logShot(7, null); logShot(7, null); logShot(7, null); goHole(18, true); bump(0); completeHole();
+    out.ask = T(); out.ended0 = S.ended; [...document.querySelectorAll('#modal button')].find(b => /Go to hole 3/.test(b.textContent)).click(); out.p3 = [viewHole, /Hole 3: what/.test(T())]; setHoleScore(3, 4, true); out.back = T(); [...document.querySelectorAll('#modal button')].find(b => b.textContent === 'Finish round').click();
+    out.end = [!!S.ended, tab, totals().thru, T() === '']; out.card = document.querySelector('#main').textContent; const s0 = totals().str; goHole(18, false); tab = 'hole'; render(); out.dock = document.querySelector('#holeDock').textContent; bcNative.cmd('shot', 18); completeHole(); out.same = totals().str === s0; leaveRound(); out.setup = document.querySelector('#main').textContent.includes('New round') && /Open card/.test(document.querySelector('#banner').textContent); return out; });
+  ok('finish sheet names missing and part-played holes, takes you there and comes back', /No score on hole 3\./.test(r.ask) && /Hole 7 will count as 3/.test(r.ask) && !r.ended0 && r.p3[0] === 3 && r.p3[1] && !/No score/.test(r.back), r.ask);
+  ok('after finishing: final card with Share, New round and Reopen; no stray strokes; setup points back to the card', r.end[0] && r.end[1] === 'card' && r.end[2] === 18 && r.end[3] && /Share card/.test(r.card) && /New round/.test(r.card) && /Reopen/.test(r.card) && /Final card/.test(r.dock) && r.same && r.setup, r.end);
+  r = await run(() => { startRound(); for (let n = 1; n <= 9; n++) setHoleScore(n, 5); endRound(); const t = document.querySelector('#modal').textContent; [...document.querySelectorAll('#modal button')].find(b => b.textContent === 'Finish anyway').click(); return { t, ended: !!S.ended, thru: totals().thru }; });
+  ok('a nine-hole round can finish anyway', /No score on holes 10, 11/.test(r.t) && r.ended && r.thru === 9, r);
+  // Q: "Still on N" pauses auto-advance for 5 minutes, then it works again
+  await kiowa();
+  r = await run(() => { const at = n => { gps = { p: H(n).line[0], acc: 5, ts: Date.now() }; }, dwell = () => { trackHoleByGPS(); if (gpsCand) gpsCand.ts -= 31000; trackHoleByGPS(); }; const out = {}; at(1); dwell(); at(2); dwell(); out.adv = [S.cur, !!document.querySelector('#modal .sheet')]; goBackTo(1); out.back = S.cur; dwell(); out.held = S.cur; S.noAdv.ts -= 301000; gpsCand = null; dwell(); out.later = S.cur; setHoleScore(1, 4); out.noRepeat = pendingScore; gps = null; return out; });
+  ok('Still on 1 holds the round for 5 min, then auto-advance resumes; a scored hole is not asked again', r.adv[0] === 2 && r.adv[1] && r.back === 1 && r.held === 1 && r.later === 2 && r.noRepeat === null, r);
+  // R: typed pins off the green are refused; layup, weak GPS label, pins from preview
+  r = await run(() => { tab = 'pins'; render(); const go = t => { document.querySelector('#pinTxt').value = t; applyPinText(); return document.querySelector('#pinMsg').textContent; }; const bad = go('3 90\n1 22 L40\n12\n1 225'), any = [1, 3, 12].some(n => hs(n).pin), good = go('1 12 L4\n2: 10\n3 15 yds R3'); window._pinTxt = ''; tab = 'hole'; render();
+    S = null; previewCourse(); quickPin(1, .25); const pp = S.holes[1].pin.join(); endPreview(); startRound(); const kept = S.holes[1].pin && S.holes[1].pin.join() === pp; const g = greenC(H(1)); gps = { p: [g[0] + .001, g[1]], acc: 40, ts: Date.now() }; const weak = liveHtml('top'); gps.acc = 5; const fine = liveHtml('top'); gps.ts -= 200000; const stale = posLabel(); gps = null; return { bad, any, good, kept, weak: /Weak GPS ±44/.test(weak), fine: /Live distance/.test(fine), stale }; });
+  ok('typed pins: off-green and half lines refused, good ones set; preview pins carried into the round', /Set 0 pin/.test(r.bad) && !r.any && /Set 3 pin/.test(r.good) && r.kept === true, r);
+  ok('a weak fix is not called Live; an old fix is called stale', r.weak && r.fine && /GPS stale/.test(r.stale), r);
+  // S: one coarse browser fix does not replace a good recent one (real geolocation events)
+  const g1 = C.courses.Kiowa.holes[0].line[0];
+  await ctx.setGeolocation({ latitude: g1[0], longitude: g1[1], accuracy: 5 }); await page.waitForFunction(() => gps && gps.acc === 5, null, { timeout: 10000 });
+  await ctx.setGeolocation({ latitude: g1[0] + .002, longitude: g1[1], accuracy: 95 }); await page.waitForTimeout(1200);
+  r = await run(() => { const held = gps.acc; gps.ts -= 21000; return { held }; });
+  await ctx.setGeolocation({ latitude: g1[0] + .0021, longitude: g1[1], accuracy: 96 }); await page.waitForTimeout(1200);
+  r.after = await run(() => gps.acc);
+  ok('95 m fix ignored for 20 s after a 5 m fix, accepted afterwards', r.held === 5 && r.after === 96, r);
+  // T: dictated strokes logged from the green: GIR from strokes minus putts, only the last stroke gets a position
+  r = await run(() => { S.mode = 'scramble'; S.players = ['Travis', 'Drew', 'Chris', 'Sam']; const g = greenC(H(2)); gps = { p: g, acc: 4, ts: Date.now() }; goHole(2, true); openDictateSheet('Drew drive, Chris approach, Drew two putts'); applyDictation(); completeHole(); const s = holeStats(S, 2); return { n: counted(S.holes[2]), pos: S.holes[2].shots.map(x => !!x.pos), gir: s.gir, fir: s.fir }; });
+  ok('dictating a whole hole on the green gives a true GIR and no false fairway miss', r.n === 4 && r.pos.join() === 'false,false,false,true' && r.gir === true && r.fir === null, r);
+  // U: ▶ during a flyover shows the next hole
+  r = await run(async () => { flyover(); await new Promise(f => setTimeout(f, 700)); stepHole(1); return { map: mapHole, view: viewHole, flying: !!flying }; });
+  ok('changing hole stops the flyover and fits the new hole', r.map === r.view && !r.flying, r);
+  // V: the same round in two tabs: the sleeping tab never writes over the newer scores
+  await kiowa();
+  const tab2 = await ctx.newPage(); tab2.on('pageerror', e => errors.push('tab2: ' + e.message)); await tab2.goto('http://localhost:8766/'); await tab2.waitForFunction(() => typeof S !== 'undefined' && S);
+  await tab2.evaluate(() => { setHoleScore(1, 6); goHole(2, true); }); await page.waitForTimeout(300);
+  const seen = await run(() => { window.dispatchEvent(new Event('pagehide')); return { cur: S.cur, str: totals().str }; });
+  r = await tab2.evaluate(() => { window.dispatchEvent(new Event('pagehide')); const st = JSON.parse(localStorage.getItem('bcgps_rounds_v1'))[S.id]; return { adj: st.holes[1].adj, cur: st.cur }; }); await tab2.close();
+  ok('second tab: scores taken over, not overwritten', seen.cur === 2 && seen.str === 6 && r.adj === 2 && r.cur === 2, { seen, r });
+  // W: weather survives a reload with no weather service
+  await ctx.route(u => /open-meteo|weather\.gov/.test(u.host), x => x.abort());
+  await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => typeof S !== 'undefined' && S && C);
+  r = await run(() => ({ t: wx && wx.current.temperature_2m, noWind: wx && wx.noWind }));
+  ok('last weather is still used after a reload without signal', r.t > 50 && r.noWind === false, r);
+
+  // --- the iPhone app's bridge, faked: what the Watch and lock screen are told ---
+  const nctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
+  await nctx.route('**/*', route => { const f = fixtureFor(new URL(route.request().url()).hostname); return f ? route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, ...f }) : route.continue(); });
+  await nctx.addInitScript(() => { window.__m = []; window.webkit = { messageHandlers: { bcgps: { postMessage: o => window.__m.push(JSON.parse(JSON.stringify(o))) } } }; });
+  const np = await nctx.newPage(); np.on('pageerror', e => errors.push('native: ' + e.message)); np.on('dialog', d => d.accept());
+  await np.goto('http://localhost:8766/'); await np.waitForFunction(() => typeof C !== 'undefined' && C && document.querySelector('.dock'));
+  r = await np.evaluate(() => { const last = t => __m.filter(x => x.type === t).pop(), out = { boot: __m.map(x => x.type) }; pickClub('lk'); out.setup = last('state'); __m.length = 0; previewCourse(); goHole(4, false); lastLiveT = 0; liveUpdate(); out.preview = __m.filter(x => x.type === 'live').length; endPreview(); __m.length = 0;
+    pref.mode = 'solo'; startRound(); out.start = [last('state'), last('live')]; const g = greenC(H(1)); bcNative.loc(g[0] + .001, g[1], 5, 'phone'); __m.length = 0; bcNative.cmd('shot', 0); out.shot = [last('state').shots, last('live').shots, last('live').hole];
+    tab = 'pins'; render(); __m.length = 0; quickPin(1, .25); out.pin = last('state').pinSet; goHole(5, false); lastLiveT = 0; liveUpdate(); out.browse = [last('state').hole, last('live') && last('live').hole]; S.gpsHole = 5; lastLiveT = 0; tab = 'hole'; render(); out.standing = [last('state').hole, last('live').hole]; bcNative.cmd('shot', 0); out.shot5 = [counted(S.holes[1]), counted(hs(5))]; S.gpsHole = 1; goHole(1, false);
+    bcNative.err('Location is off'); out.err = posLabel(); bcNative.loc(g[0] + .001, g[1], 5, 'phone'); __m.length = 0; endRound(); finishRound(); out.fin = [__m.map(x => x.type), last('state')]; __m.length = 0; lastLiveT = 0; liveUpdate(); bcNative.cmd('shot', 1); out.after = __m.filter(x => x.type === 'live').length; return out; });
+  ok('bridge: boot with no round clears the lock screen; the course picked in setup is sent', r.boot.includes('endlive') && !r.boot.includes('live') && r.setup.course === 'Kiowa' && r.setup.cur === 0 && r.setup.shots === -1, [r.boot, r.setup]);
+  ok('bridge: preview starts no Live Activity; a started round does', r.preview === 0 && r.start[0].cur === 1 && r.start[1].hole === 1, r.preview);
+  ok('bridge: a lock-screen shot and a pin are sent at once; browsing keeps the hole being played, standing on the browsed hole follows it', r.shot.join() === '1,1,1' && r.pin === true && r.browse[0] === 1 && r.browse[1] !== 5 && r.standing.join() === '5,5' && r.shot5.join() === '1,1', r);
+  ok('bridge: finishing sends endlive and a no-round state, then nothing live', r.fin[0].includes('endlive') && !r.fin[0].includes('live') && r.fin[1].cur === 0 && r.fin[1].shots === -1 && r.after === 0 && /Location is off/.test(r.err), r.fin);
+  await np.reload(); await np.waitForFunction(() => typeof C !== 'undefined' && C); r = await np.evaluate(() => gps && gps.acc);
+  ok('bridge: a recent fix survives a page reload', r === 5, r);
+  await nctx.close();
+
+  // --- offline copy: own little server that can drop connections, answer 503 or publish a broken new version ---
+  const http = require('http'), root = path.join(__dirname, '..'); let mode = 'ok';
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
+  const srv = http.createServer((q, a) => { const u = q.url.split('?')[0], f = path.join(root, u === '/' ? 'index.html' : u);
+    if (mode === 'drop') { q.socket.destroy(); return; } if (mode === '503' || (mode === 'badver' && u === '/app.js') || !fs.existsSync(f)) { a.writeHead(mode === 'ok' ? 404 : 503); a.end('error page'); return; }
+    let body = fs.readFileSync(f); if (mode === 'badver' && u === '/sw.js') body = String(body).replace(/bcgps-v\d+/, 'bcgps-v999'); a.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }); a.end(body); });
+  await new Promise(f => srv.listen(0, f)); const base = `http://localhost:${srv.address().port}/`;
+  const octx = await browser.newContext({ ...devices['iPhone 13'] }); await octx.route(u => u.hostname !== 'localhost', x => x.abort());
+  const op = await octx.newPage(), said = []; op.on('dialog', d => { said.push(d.message()); d.accept(); });
+  const up = () => op.waitForFunction(() => typeof C !== 'undefined' && C && typeof L !== 'undefined' && document.querySelector('.dock'), null, { timeout: 20000 }).then(() => true, () => false);
+  await op.goto(base); await up(); await op.waitForFunction(async () => { const k = (await caches.keys()).find(x => /^bcgps-v/.test(x)); return navigator.serviceWorker.controller && k && (await (await caches.open(k)).keys()).length >= 15; }, null, { timeout: 20000 });
+  await op.evaluate(() => { pref.mode = 'solo'; startRound(); setHoleScore(1, 5); goHole(2, true); });
+  mode = 'drop'; await op.evaluate(() => { forceUpdate(); }); for (let i = 0; i < 50 && !said.some(m => /Could not reach/.test(m)); i++) await op.waitForTimeout(100); await op.reload().catch(() => {});
+  ok('Update with a dead connection says so and the app still opens offline with the round', said.some(m => /Could not reach/.test(m)) && await up() && await op.evaluate(() => S && S.cur === 2 && totals().str === 5), said);
+  mode = '503'; await op.reload(); ok('a server answering 503 for everything: the saved copy opens', await up() && await op.evaluate(() => !!S));
+  mode = 'badver'; r = await op.evaluate(async () => { const g = await navigator.serviceWorker.getRegistration(); await g.update().catch(() => {}); const w = g.installing; if (w) await new Promise(f => { w.onstatechange = () => /redundant|activated/.test(w.state) && f(); setTimeout(f, 8000); }); const old = (await caches.keys()).find(k => /^bcgps-v/.test(k) && k !== 'bcgps-v999'); return { state: w && w.state, old, n: old ? (await (await caches.open(old)).keys()).length : 0 }; });
+  mode = 'drop'; await op.reload().catch(() => {}); ok('a new version that cannot be saved completely does not replace the old one', r.state === 'redundant' && r.n >= 15 && await up(), r);
+  mode = 'ok'; await Promise.all([op.waitForURL(/\?u=/, { timeout: 30000 }), op.evaluate(() => { forceUpdate(); })]); ok('Update with a good connection reloads and keeps the round', await up() && await op.evaluate(() => S && S.cur === 2));
+  await octx.close(); srv.closeAllConnections && srv.closeAllConnections(); srv.close();
+
   await page.screenshot({ path: __dirname + '/hole.png' });
   ok('no console errors during the run', errors.length === 0, errors);
   console.log(logs.join('\n')); console.log(fails.join('\n'));
