@@ -439,7 +439,7 @@ function trackHoleByGPS() {
   if (!gpsCand || gpsCand.n !== n) { gpsCand = {n, ts: now, last: now}; return; }
   gpsCand.last = now;
   if (now - gpsCand.ts < 30e3) return; // dwell 30 s
-  if (S.noAdv && (n !== S.noAdv.n || now - S.noAdv.ts > 5 * 60e3)) S.noAdv = null;
+  if (S.noAdv && (n !== S.noAdv.n || S.cur === n || now - S.noAdv.ts > 5 * 60e3)) S.noAdv = null;
   if (S.noAdv) return; // "Still on N" was tapped: a phone parked by the next tee waits 5 min before moving the round again
   if (S.gpsHole !== n) {
     const prev = S.gpsHole;
@@ -583,7 +583,7 @@ function advanceFrom(prev) { // move to the next hole, then ask for the score of
   if (!S || S.ended || S.preview) return;
   const i = S.order.indexOf(prev); if (i < 0 || i >= S.order.length - 1) return;
   const nx = S.order[i + 1], wasViewing = viewHole === prev;
-  S.cur = nx; if (wasViewing) { viewHole = nx; target = null; manualMe = null; }
+  S.cur = nx; if (wasViewing) { viewHole = nx; target = null; manualMe = null; tapMode = 'target'; }
   const ns = hs(nx); if (!ns.startTs) ns.startTs = Date.now();
   const ps = hs(prev);
   if (!ps.done) {
@@ -1084,14 +1084,15 @@ function renderHole() {
   const r = rel(n);
   const order = S.order, idx = order.indexOf(n), last = idx === order.length - 1;
   const go = `<button class="tally" onclick="showScore()" aria-label="Go to the score for hole ${n}"><b class="${st.done || st.manual ? relCls(r) : ''}">${st.done || st.manual ? h.par + (r || 0) : counted(st)}</b><small>${st.done || st.manual ? 'Score' : 'Shots'}${ic('down', 's')}</small></button>`;
+  const doneQ = !st.done ? '' : st.manual ? `Hole ${n} is scored. Shots won't change the ${h.par + r}` : `Hole ${n} is finished. A tap <b>adds a stroke</b>`;
   const dockHtml = S.preview ? `<div class="two"><button class="pri" onclick="endPreview()">${ic('left')}Back to round setup</button></div>`
     : S.ended ? `<div class="two"><button class="line" onclick="leaveRound()">New round</button><button class="pri" onclick="tab='card';render()">Final card</button></div>` // a stray tap must not add strokes to a finished round
-    : S.mode === 'scramble' ? `<div class="q">Stroke <b>${counted(st) + 1}</b>: whose shot did the team use?</div><div class="players">${go}${team().map(i => `<button onclick="logShot(${n},${i})"><span>${esc(golfer(i))}</span></button>`).join('')}</div>`
-    : `<div class="q">Hole ${n}, stroke <b>${counted(st) + 1}</b></div><div class="players">${go}<button class="pri" onclick="logShot(${n},null)">${ic('plus')}Shot</button><button onclick="logShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">${ic('plus')}Penalty</button></div>`;
+    : S.mode === 'scramble' ? `<div class="q">${doneQ || `Stroke <b>${counted(st) + 1}</b>: whose shot did the team use?`}</div><div class="players">${go}${team().map(i => `<button onclick="logShot(${n},${i})"><span>${esc(golfer(i))}</span></button>`).join('')}</div>`
+    : `<div class="q">${doneQ || `Hole ${n}, stroke <b>${counted(st) + 1}</b>`}</div><div class="players">${go}<button class="pri" onclick="logShot(${n},null)">${ic('plus')}Shot</button><button onclick="logShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">${ic('plus')}Penalty</button></div>`;
   const shots = st.shots.map((s, i) => {
     const k = st.shots.slice(0, i + 1).filter(x => !x.g || x.g.counts).length, dd = shotDist(n, i);
     return s.g ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(s.g.kind)}${s.g.note ? ' — ' + esc(s.g.note) : ''}${s.p != null && S.mode === 'scramble' ? ' · ' + esc(golfer(s.p)) : ''}${s.g.counts ? ' <b>(+1 stroke)</b>' : ''}</span><button class="x" aria-label="Delete shot" onclick="delShot(${n},${i})">${ic('x')}</button></div>`
-      : `<div class="shot"><span class="n">${k}</span><span class="t"><select aria-label="Shot type" onchange="hs(${n}).shots[${i}].t=this.value;save()">${['Drive', 'Tee shot', 'Second', 'Approach', 'Chip', 'Putt'].map(o => `<option ${o === s.t ? 'selected' : ''}>${o}</option>`).join('')}</select> ${s.gimme ? '<b class="warnTxt">Gimme</b> (no one)' : S.mode === 'scramble' ? `<select aria-label="Golfer" onchange="hs(${n}).shots[${i}].p=this.value===''?null:+this.value;save()"><option value="">Team</option>${S.players.map((p, j) => team().includes(j) || s.p === j ? `<option value="${j}" ${s.p === j ? 'selected' : ''}>${esc(golfer(j))}</option>` : '').join('')}</select>` : ''}${dd ? ' · <b class="warnTxt">' + dd + '</b>' : ''}</span><button class="x" aria-label="Delete shot" onclick="delShot(${n},${i})">${ic('x')}</button></div>`;
+      : `<div class="shot"><span class="n">${k}</span><div class="t"><div class="sel2"><select aria-label="Shot type" onchange="hs(${n}).shots[${i}].t=this.value;save()">${['Drive', 'Tee shot', 'Second', 'Approach', 'Chip', 'Putt'].map(o => `<option ${o === s.t ? 'selected' : ''}>${o}</option>`).join('')}</select>${s.gimme ? '<span><b class="warnTxt">Gimme</b> (no one)</span>' : S.mode === 'scramble' ? `<select aria-label="Golfer" onchange="hs(${n}).shots[${i}].p=this.value===''?null:+this.value;save()"><option value="">Team</option>${S.players.map((p, j) => team().includes(j) || s.p === j ? `<option value="${j}" ${s.p === j ? 'selected' : ''}>${esc(golfer(j))}</option>` : '').join('')}</select>` : dd ? `<b class="warnTxt">${dd}</b>` : ''}</div>${dd && S.mode === 'scramble' ? `<b class="warnTxt">${dd}</b>` : ''}</div><button class="x" aria-label="Delete shot" onclick="delShot(${n},${i})">${ic('x')}</button></div>`;
   }).join('');
   const topHtml = `
   <div class="holebar"><span class="t">Hole ${n}</span><div class="h"><b>Par ${h.par} · Hcp ${h.hcp}</b><div>${h.yds[tee()]} yds (${tee()})</div></div>
@@ -1104,7 +1105,7 @@ function renderHole() {
   const bodyHtml = `
   <div id="live">${(lastLiveHtml = liveHtml())}</div>
   ${S.preview ? `<div class="card"><h3>Preview</h3><div class="cap">You're browsing holes. Nothing is scored until you start a round.</div></div>` : `<div class="card" id="scoreCard">
-    <div class="hd"><h3>${S.mode === 'scramble' ? 'Team shots' : 'Shots'}, hole ${n}</h3><button class="sm line" onclick="startDictation()">${ic('mic')}Dictate</button>${S.mode === 'scramble' ? `<button class="sm line" onclick="gimmickSheet()">${ic('dice')}Gimmick</button>` : ''}</div>
+    <div class="hd"><h3>${S.mode === 'scramble' ? 'Team shots' : 'Shots, hole ' + n}</h3><button class="sm line" onclick="startDictation()">${ic('mic')}Dictate</button>${S.mode === 'scramble' ? `<button class="sm line" onclick="gimmickSheet()">${ic('dice')}Gimmick</button>` : ''}</div>
     <div class="shots">${shots || `<div class="cap">No shots yet. After each shot, go to the ball you are playing next, then tap ${S.mode === 'scramble' ? 'whose shot it was' : '+ Shot'} below. The distance is measured from the tee or the last ball.</div>`}</div>
     ${(() => { const s = holeStats(S, n) || {putts: 0, gir: null, fir: null}; const b = (on, txt, fn) => `<button class="sm ${on ? 'on' : ''}" onclick="${fn}">${txt}</button>`;
       return `<div style="margin-top:14px">${h.par >= 4 ? `<div class="stat"><span>Fairway</span>${b(s.fir === 'L', 'Left', `setStat(${n},'fir','L')`)}${b(s.fir === 'hit', 'Hit', `setStat(${n},'fir','hit')`)}${b(s.fir === 'R', 'Right', `setStat(${n},'fir','R')`)}</div>` : ''}
