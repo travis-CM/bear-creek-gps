@@ -12,6 +12,12 @@ def P(e, n=6):
         g = max(outs, key=len) if outs else []
     return [[round(p['lat'], n), round(p['lon'], n)] for p in g]
 
+def with_fairways(els, f):  # fairways drawn as OSM relations; the main download carries them without shapes
+    if not os.path.exists(f): print('no', f, file=sys.stderr); return els
+    rel = json.load(open(f))['elements']; ids = {e['id'] for e in rel}
+    return [e for e in els if not (e.get('type') == 'relation' and e['id'] in ids)] + rel
+els = with_fairways(els, 'bc_fairways.json')
+
 LAT0, LON0 = 32.86, -97.06
 KX = 111320 * math.cos(math.radians(LAT0)); KY = 110920  # m per degree of latitude at 33 N (same constant as app.js and the Watch)
 def set_origin(lat, lon):
@@ -175,6 +181,7 @@ if os.path.exists('tcc_osm.json'):
     els = json.load(open('tcc_osm.json'))['elements']
     try: els = els + json.load(open('tcc_water.json')).get('elements', [])
     except Exception: print('no tcc waterways', file=sys.stderr)
+    els = with_fairways(els, 'tcc_fairways.json')
     set_origin(33.0, -97.19)
     holes = [e for e in els if e['tags'].get('golf') == 'hole']
     greens = [P(e) for e in els if e['tags'].get('golf') == 'green' and P(e)]
@@ -204,6 +211,7 @@ if os.path.exists('lk_osm.json'):
     els = json.load(open('lk_osm.json'))['elements']
     try: els = els + json.load(open('lk_water.json')).get('elements', [])
     except Exception: print('no Lake Kiowa waterways', file=sys.stderr)
+    els = with_fairways(els, 'lk_fairways.json')
     set_origin(33.573, -97.017)
     holes = [e for e in els if e['tags'].get('golf') == 'hole']
     greens = [P(e) for e in els if e['tags'].get('golf') == 'green' and P(e)]
@@ -217,6 +225,10 @@ if os.path.exists('lk_osm.json'):
     if [int(h['tags']['ref']) for h in lkh] != list(range(1, 19)):
         sys.exit('Lake Kiowa inputs are present but OSM does not have holes 1-18: refusing to write course.json without them')
     build_course('Kiowa', lkh, 'lk')
+    # The lake itself is an OSM relation (3 shoreline ways, 2 islands). lk_lake.json holds the part within 110 m of each hole it touches, islands cut out.
+    lake = json.load(open('lk_lake.json'))['Kiowa']
+    for h in out['courses']['Kiowa']['holes']:
+        for ring in lake.get(str(h['n']), []): h['hz'].append({'t': 'w', 'p': ring})
 
 # USGS exportImage widens the requested box until its pixels are square in degrees, so a tile covers more ground than was asked for.
 # Bounds below are what the tile really covers (checked against USGS point elevations), not the bbox in osm.yml.
@@ -309,5 +321,18 @@ for cname, cdata in out['courses'].items():
 print('green grids', ok, 'fresh,', kept, 'kept from the last build', file=sys.stderr)
 total = sum(len(c['holes']) for c in out['courses'].values())
 if ok + kept < total: print('WARNING: %d holes have no green grid' % (total - ok - kept), file=sys.stderr)
+# a rebuild must never quietly lose data that the last committed build had
+try: old = json.load(open('course.json'))
+except Exception: old = None
+if old:
+    lost = []
+    for cn, cd in old['courses'].items():
+        nc = out['courses'].get(cn)
+        if not nc or len(nc['holes']) != len(cd['holes']): lost.append(cn + ' holes'); continue
+        for a, b in zip(cd['holes'], nc['holes']):
+            for k in ('hz', 'fw', 'tees'):
+                if len(b.get(k) or []) < len(a.get(k) or []) - (2 if k == 'hz' else 0): lost.append('%s %d %s %d->%d' % (cn, a['n'], k, len(a[k]), len(b.get(k) or [])))
+            if a.get('gz') and not b.get('gz'): lost.append('%s %d gz' % (cn, a['n']))
+    if lost and not os.environ.get('ALLOW_LOSS'): sys.exit('refusing to write course.json, data would be lost (set ALLOW_LOSS=1 if intended): ' + '; '.join(lost[:20]))
 json.dump(out, open('course.json', 'w'), separators=(',', ':'))
 print('course.json', os.path.getsize('course.json'), file=sys.stderr)
