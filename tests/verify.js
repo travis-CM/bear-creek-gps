@@ -61,7 +61,7 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   // start a solo round via the real function
   await page.evaluate(() => { pref.mode = 'solo'; startRound(); });
   ok('round started on hole 1', await page.evaluate(() => S && S.cur === 1 && S.order[0] === 1));
-  const run = (fn) => page.evaluate(fn);
+  const run = (fn, arg) => page.evaluate(fn, arg);
   // 1: override then shots then complete -> every total agrees
   let r = await run(() => { bump(1); logShot(1, null, 'Drive'); logShot(1, null, 'Putt'); completeHole(); return { rel: rel(1), tot: totals(), sum: roundSummary(S), stats: roundStats(S).rel, cur: S.cur }; });
   ok('override then 2 shots: rel/totals/summary/stats all -2', r.rel === -2 && r.tot.r === -2 && r.sum.rr === -2 && r.stats === -2 && r.cur === 2, r);
@@ -157,6 +157,10 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   // I: a Lake Kiowa Green round renders its card yardage, KGLE weather and no NaN
   r = await run(() => { const keepS = S; S = { id: 'rK', name: 'K', course: 'Kiowa', tee: 'Green', mode: 'solo', players: ['Me'], order: [...Array(18)].map((_, i) => i + 1), started: Date.now(), cur: 6, holes: {} }; fixTee(S); viewHole = 6; tab = 'hole'; render(); const t = document.querySelector('#main').textContent; const out = { tee: S.tee, club: clubOf('Kiowa'), stn: wxStn()[0], bad: /NaN|undefined/.test(t), yds: /562 yds \(Green\)/.test(t) }; S = keepS; viewHole = S.cur; render(); return out; });
   ok('Lake Kiowa Green round renders with KGLE weather', r.club === 'lk' && r.stn === 'KGLE' && r.tee === 'Green' && !r.bad && r.yds, r);
+  // J: the elevation grids line up with the ground: USGS point elevations (ft, EPQS 2026-12-27) at tees on every course
+  const EL = [{'c': 'West', 'p': [32.861722, -97.059101], 'ft': 533.7}, {'c': 'West', 'p': [32.86002, -97.060367], 'ft': 502.7}, {'c': 'West', 'p': [32.866837, -97.060581], 'ft': 504.8}, {'c': 'East', 'p': [32.861548, -97.058098], 'ft': 532.2}, {'c': 'East', 'p': [32.854206, -97.054895], 'ft': 512.6}, {'c': 'East', 'p': [32.861196, -97.052687], 'ft': 530.5}, {'c': 'Hogan', 'p': [32.999672, -97.184673], 'ft': 624.6}, {'c': 'Hogan', 'p': [32.992768, -97.17969], 'ft': 639.3}, {'c': 'Hogan', 'p': [33.00225, -97.195279], 'ft': 593.2}, {'c': 'Whitworth', 'p': [33.005068, -97.188533], 'ft': 560.7}, {'c': 'Whitworth', 'p': [33.010893, -97.190044], 'ft': 593.0}, {'c': 'Whitworth', 'p': [33.001683, -97.173414], 'ft': 623.7}, {'c': 'Kiowa', 'p': [33.570119, -97.014057], 'ft': 713.0}, {'c': 'Kiowa', 'p': [33.589074, -97.018968], 'ft': 740.2}, {'c': 'Kiowa', 'p': [33.56457, -97.017577], 'ft': 699.9}];
+  r = await run(async (EL) => { const keep = pref.course, keepS = S; S = null; const out = []; for (const e of EL) { pref.course = e.c; const k = clubOf(e.c); for (let i = 0; i < 50 && !DEMS[k]; i++) { loadDEM(); await new Promise(f => setTimeout(f, 100)); } out.push([e.c, +(elevAt(e.p) - e.ft).toFixed(1)]); } pref.course = keep; S = keepS; render(); return out; }, EL);
+  ok('elevation grids match USGS points within 3 ft on every course', r.every(x => Math.abs(x[1]) < 3), r);
   // 12: no NaN anywhere on hole/card/info after render
   r = await run(() => { const out = {}; for (const t of ['hole', 'card', 'pins', 'info']) { tab = t; render(); out[t] = /NaN|undefined/.test(document.querySelector('#main').textContent); } tab = 'hole'; render(); return out; });
   ok('no NaN/undefined text on any tab', Object.values(r).every(v => !v), r);

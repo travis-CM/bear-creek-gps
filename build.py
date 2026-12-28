@@ -218,6 +218,8 @@ if os.path.exists('lk_osm.json'):
         sys.exit('Lake Kiowa inputs are present but OSM does not have holes 1-18: refusing to write course.json without them')
     build_course('Kiowa', lkh, 'lk')
 
+# USGS exportImage widens the requested box until its pixels are square in degrees, so a tile covers more ground than was asked for.
+# Bounds below are what the tile really covers (checked against USGS point elevations), not the bbox in osm.yml.
 # ---- elevation raster (USGS 3DEP) -> dem.bin (uint16 cm above 130 m, row 0 = north) ----
 from PIL import Image
 import numpy as np
@@ -228,12 +230,12 @@ b=np.array(im,dtype=np.float32)
 assert a.shape[0] >= 500 and 100 < float(b.min()) and float(b.max()) < 300, ('dem.tif looks wrong (nodata or garbage), not writing dem.bin', a.shape, float(b.min()), float(b.max()))
 cm=np.clip(np.round((b-130.0)*100),0,65535).astype('<u2')
 cm.tofile('dem.bin')
-out['dem']={'n':32.875,'s':32.845,'w':-97.075,'e':-97.040,'cols':W,'rows':W,'base':130.0,'scale':0.01,'units':'m'}
+out['dem']={'n':32.8775,'s':32.8425,'w':-97.075,'e':-97.040,'cols':W,'rows':W,'base':130.0,'scale':0.01,'units':'m'}
 print('dem', b.min(), b.max(), file=sys.stderr)
 out['clubs'] = {
   'bc': {'name': 'Bear Creek Golf Club', 'short': 'Bear Creek', 'place': 'DFW Airport, TX', 'addr': '3500 Bear Creek Ct, DFW Airport, TX',
          'phone': '972-456-3200', 'courses': ['West', 'East'], 'dem': dict(out['dem'], file='dem.bin')}}
-TCC_DEM = {'n': 33.016, 's': 32.988, 'w': -97.210, 'e': -97.165, 'cols': 840, 'rows': 620, 'base': 150.0, 'scale': 0.01, 'units': 'm'}
+TCC_DEM = {'n': 33.016318, 's': 32.987682, 'w': -97.210, 'e': -97.165, 'cols': 840, 'rows': 620, 'base': 150.0, 'scale': 0.01, 'units': 'm'}
 if 'Hogan' in out['courses'] and not (os.path.exists('dem_tcc.tif') or os.path.exists('dem_tcc.bin')):
     sys.exit('Trophy Club courses built but no dem_tcc.tif / dem_tcc.bin: refusing to drop the club silently')
 if 'Hogan' in out['courses'] and (os.path.exists('dem_tcc.tif') or os.path.exists('dem_tcc.bin')):
@@ -249,7 +251,7 @@ if 'Hogan' in out['courses'] and (os.path.exists('dem_tcc.tif') or os.path.exist
     out['clubs']['tcc'] = {'name': 'Trophy Club Country Club', 'short': 'Trophy Club', 'place': 'Trophy Club, TX',
                            'addr': '500 Trophy Club Dr, Trophy Club, TX 76262', 'phone': '817-837-1900',
                            'courses': [c for c in ('Hogan', 'Whitworth') if c in out['courses']], 'dem': dict(TCC_DEM, file='dem_tcc.bin')}
-LK_DEM = {'n': 33.5935, 's': 33.5535, 'w': -97.0285, 'e': -97.0065, 'cols': 410, 'rows': 890, 'base': 190.0, 'scale': 0.01, 'units': 'm'}
+LK_DEM = {'n': 33.597378, 's': 33.549622, 'w': -97.0285, 'e': -97.0065, 'cols': 410, 'rows': 890, 'base': 190.0, 'scale': 0.01, 'units': 'm'}
 if 'Kiowa' in out['courses']:
     if os.path.exists('dem_lk.tif'):  # fresh lidar; otherwise keep the committed dem_lk.bin
         a = np.array(Image.open('dem_lk.tif'), dtype=np.float32)
@@ -283,7 +285,8 @@ def green_grid(g):
             a = np.array(Image.open(io.BytesIO(data)), dtype=np.float32)
             if a.shape != (rows, cols) or a.min() < 50: raise ValueError('bad grid')
             base = float(np.floor(a.min() * 100) / 100)
-            return {'n': n, 's': s_, 'w': w, 'e': e, 'rows': rows, 'cols': cols, 'base': base,
+            px = max((e - w) / cols, (n - s_) / rows); cy, cx = (n + s_) / 2, (e + w) / 2  # what the tile really covers (see the elevation note above)
+            return {'n': cy + px * rows / 2, 's': cy - px * rows / 2, 'w': cx - px * cols / 2, 'e': cx + px * cols / 2, 'rows': rows, 'cols': cols, 'base': base,
                     'cm': [int(round((v - base) * 100)) for v in a.flatten().tolist()]}
         except Exception as ex:
             time.sleep(3)
