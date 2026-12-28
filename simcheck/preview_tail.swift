@@ -10,7 +10,7 @@ struct SimPreview: View {
             let h = UIHostingController(rootView: v).sizeThatFits(in: CGSize(width: w, height: 1000))
             let r = ImageRenderer(content: v.frame(width: w).background(Color.black)); r.scale = 3
             let img = r.uiImage
-            print("LIVE width \(Int(w)) \(n) \(size) fits \(h.height) rendered \(img?.size.height ?? -1) \(h.height < 160 ? "OK" : "TOO TALL")")
+            SimPhone.say("LIVE width \(Int(w)) \(n) \(size) fits \(h.height) rendered \(img?.size.height ?? -1) \(h.height < 160 ? "OK" : "TOO TALL")")
             if size == .large, let d = img?.pngData() {
                 try? d.write(to: URL.documentsDirectory.appending(path: "live-\(Int(w))-\(n).png"))
             }

@@ -6,7 +6,12 @@ import ActivityKit
 /// Side branch only.
 enum SimPhone {
     static let env = ProcessInfo.processInfo.environment
-    static func say(_ s: String) { print(s); fflush(stdout) }
+    static func say(_ s: String) {
+        print(s); fflush(stdout)
+        guard let p = env["SIM_LOG"] else { return }
+        if !FileManager.default.fileExists(atPath: p) { FileManager.default.createFile(atPath: p, contents: nil) }
+        if let h = FileHandle(forWritingAtPath: p) { h.seekToEndOfFile(); h.write(Data((s + "\n").utf8)); try? h.close() }
+    }
     @ViewBuilder static func root(_ b: Bridge) -> some View {
         if env["SIM_PREVIEW"] == "1" { SimPreview() } else { WebContainer(bridge: b) }
     }

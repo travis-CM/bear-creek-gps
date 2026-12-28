@@ -7,7 +7,12 @@ enum SimHook {
     static let env = ProcessInfo.processInfo.environment
     static var scroll: Bool { env["SIM_SCROLL"] == "1" }
     static var dim: Bool { env["SIM_DIM"] == "1" }
-    static func say(_ s: String) { print(s); fflush(stdout) }
+    static func say(_ s: String) {
+        print(s); fflush(stdout)
+        guard let p = env["SIM_LOG"] else { return }
+        if !FileManager.default.fileExists(atPath: p) { FileManager.default.createFile(atPath: p, contents: nil) }
+        if let h = FileHandle(forWritingAtPath: p) { h.seekToEndOfFile(); h.write(Data((s + "\n").utf8)); try? h.close() }
+    }
     static func get(_ m: Any, _ k: String) -> Any? { Mirror(reflecting: m).children.first { $0.label == k }?.value }
     static func opt(_ v: Any?) -> String { v.map { "\($0)" } ?? "?" }
     static func send(_ m: WatchModel, _ d: [String: Any]) { m.session(WCSession.default, didReceiveApplicationContext: d) }

@@ -36,7 +36,10 @@ jobs:
         run: |
           mkdir -p /tmp/simshots
           b() { xcodebuild -project ios/BearCreekGPS.xcodeproj -scheme "$1" -configuration Debug -destination "$2" -derivedDataPath dd CODE_SIGNING_ALLOWED=NO "${@:3}" > /tmp/simshots/build.log 2>&1; rc=$?; grep -E "error:|BUILD|TEST BUILD" /tmp/simshots/build.log | sort -u | head -40; return $rc; }
-          if [ "${{ matrix.part }}" = phone ]; then b SimUI 'generic/platform=iOS Simulator' build-for-testing
+          if [ "${{ matrix.part }}" = phone ]; then
+            cp ios/iOS/Bridge.swift /tmp/n.swift; cp simcheck/old/Bridge.swift ios/iOS/Bridge.swift; b SimUI 'generic/platform=iOS Simulator' build-for-testing
+            mkdir -p /tmp/old; cp -R dd/Build/Products/Debug-iphonesimulator/BearCreekGPS.app /tmp/old/
+            cp /tmp/n.swift ios/iOS/Bridge.swift; touch ios/iOS/Bridge.swift; b SimUI 'generic/platform=iOS Simulator' build-for-testing
           else
             b BearCreekGPSWatch 'generic/platform=watchOS Simulator' build || b BearCreekGPS 'generic/platform=iOS Simulator' build
             if [ "${{ matrix.part }}" = watch-small ]; then
@@ -49,10 +52,10 @@ jobs:
       - name: Run
         run: |
           case "${{ matrix.part }}" in
-            watch-small) T=$(xcrun simctl list devicetypes | grep -E "Watch.*\(40mm\)" | tail -1 | sed -E 's/.*\((com[^)]*)\)$/\1/'); bash simcheck/watch.sh small "$T" /tmp/old/BearCreekGPSWatch.app ;;
-            watch-large) T=$(xcrun simctl list devicetypes | grep -E "Watch.*\((49|46)mm\)" | tail -1 | sed -E 's/.*\((com[^)]*)\)$/\1/'); bash simcheck/watch.sh large "$T" ;;
+            watch-small) bash simcheck/watch.sh small com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-3-40mm /tmp/old/BearCreekGPSWatch.app ;;
+            watch-large) bash simcheck/watch.sh large com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm ;;
             phone) bash simcheck/phone.sh
-              xcodebuild test-without-building -project ios/BearCreekGPS.xcodeproj -scheme SimUI -derivedDataPath dd -destination "id=$(cat /tmp/phone.udid)" 2>&1 | grep -E "Test Case|error|TEST" | head -30 ;;
+              xcodebuild test-without-building -project ios/BearCreekGPS.xcodeproj -scheme SimUI -derivedDataPath dd -destination "id=$(cat /tmp/phone.udid)" > /tmp/simshots/uitest.log 2>&1 || true; tail -40 /tmp/simshots/uitest.log ;;
           esac
       - if: always()
         uses: actions/upload-artifact@v4
