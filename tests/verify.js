@@ -161,6 +161,13 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   const EL = [{'c': 'West', 'p': [32.861722, -97.059101], 'ft': 533.7}, {'c': 'West', 'p': [32.86002, -97.060367], 'ft': 502.7}, {'c': 'West', 'p': [32.866837, -97.060581], 'ft': 504.8}, {'c': 'East', 'p': [32.861548, -97.058098], 'ft': 532.2}, {'c': 'East', 'p': [32.854206, -97.054895], 'ft': 512.6}, {'c': 'East', 'p': [32.861196, -97.052687], 'ft': 530.5}, {'c': 'Hogan', 'p': [32.999672, -97.184673], 'ft': 624.6}, {'c': 'Hogan', 'p': [32.992768, -97.17969], 'ft': 639.3}, {'c': 'Hogan', 'p': [33.00225, -97.195279], 'ft': 593.2}, {'c': 'Whitworth', 'p': [33.005068, -97.188533], 'ft': 560.7}, {'c': 'Whitworth', 'p': [33.010893, -97.190044], 'ft': 593.0}, {'c': 'Whitworth', 'p': [33.001683, -97.173414], 'ft': 623.7}, {'c': 'Kiowa', 'p': [33.570119, -97.014057], 'ft': 713.0}, {'c': 'Kiowa', 'p': [33.589074, -97.018968], 'ft': 740.2}, {'c': 'Kiowa', 'p': [33.56457, -97.017577], 'ft': 699.9}];
   r = await run(async (EL) => { const keep = pref.course, keepS = S; S = null; const out = []; for (const e of EL) { pref.course = e.c; const k = clubOf(e.c); for (let i = 0; i < 50 && !DEMS[k]; i++) { loadDEM(); await new Promise(f => setTimeout(f, 100)); } out.push([e.c, +(elevAt(e.p) - e.ft).toFixed(1)]); } pref.course = keep; S = keepS; render(); return out; }, EL);
   ok('elevation grids match USGS points within 3 ft on every course', r.every(x => Math.abs(x[1]) < 3), r);
+  // K: Lake Kiowa's water, measured along the hole (yards from the Black tee; shoreline from OSM, checked against imagery)
+  r = await run(() => { const keep = [pref.course, pref.tee, S]; pref.course = 'Kiowa'; pref.tee = 'Black'; S = null; const o = {}; for (const n of [1, 4, 7, 9, 12, 13, 16]) { const h = H(n); o[n] = hazardsFrom(teePos(h, 'Black'), h).filter(z => z.t === 'w').map(z => [Math.round(z.reach), z.carry == null ? null : Math.round(z.carry)]); } pref.course = keep[0]; pref.tee = keep[1]; S = keep[2]; return o; });
+  { const near = (p, q) => p && Math.abs(p[0] - q[0]) <= 6 && Math.abs(p[1] - q[1]) <= 6;
+    ok('Lake Kiowa water carries are right on 4, 7, 9, 13 and 16; none invented on 1 and 12', near(r[4][0], [55, 159]) && near(r[7][0], [189, 195]) && near(r[9][0], [12, 144]) && near(r[13][0], [40, 125]) && near(r[16][0], [299, 385]) && !r[1].length && !r[12].length, r); }
+  // L: the Finish tile: +/- starts an empty hole at par, a double tap cannot complete the hole, a deliberate one can
+  r = await run(async () => { const keep = [pref.course, pref.tee, pref.mode, S, viewHole]; pref.course = 'Kiowa'; pref.tee = 'Green'; pref.mode = 'scramble'; startRound(); finishSheet(); const btn = () => [...document.querySelectorAll('#modal button')].find(b => /Complete hole/.test(b.textContent)); bump(1); const first = rel(1); bump(1); const second = rel(1); finishSheet(); btn().click(); const dbl = [S.cur, !!hs(1).done]; await new Promise(f => setTimeout(f, 600)); btn().click(); const out = { first, second, dbl, cur: S.cur, done: !!hs(1).done, score: rel(1) }; closeModal(); const id = S.id; S = null; const all = JSON.parse(localStorage.getItem('bcgps_rounds_v1') || '{}'); delete all[id]; localStorage.setItem('bcgps_rounds_v1', JSON.stringify(all)); [pref.course, pref.tee, pref.mode, S, viewHole] = keep; save(); render(); return out; });
+  ok('Finish tile: first tap is par, double tap is ignored, Complete keeps the score and moves on', r.first === 0 && r.second === 1 && r.dbl[0] === 1 && !r.dbl[1] && r.done && r.score === 1 && r.cur === 2, r);
   // 12: no NaN anywhere on hole/card/info after render
   r = await run(() => { const out = {}; for (const t of ['hole', 'card', 'pins', 'info']) { tab = t; render(); out[t] = /NaN|undefined/.test(document.querySelector('#main').textContent); } tab = 'hole'; render(); return out; });
   ok('no NaN/undefined text on any tab', Object.values(r).every(v => !v), r);
@@ -189,13 +196,13 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   // K: a score entered with ± or the prompt is final on a finished hole
   await kiowa('scramble');
   r = await run(() => { const sc = n => H(n).par + rel(n), out = {};
-    bump(1); bump(1); completeHole(); goHole(1, false); out.start = sc(1);
+    bump(1); bump(1); bump(1); completeHole(); goHole(1, false); out.start = sc(1);
     logShot(1, 0, null, { kind: 'String', note: '', counts: false }); out.gimmick = sc(1);
     logShot(1, 0, 'Drive'); out.shot = sc(1); delShot(1, 1); out.del = sc(1); delShot(1, 0); out.delGimmick = sc(1); gimme(); out.gimme = sc(1);
     goHole(2, false); logShot(2, 0); logShot(2, 1); logShot(2, 2); advanceFrom(2); setHoleScore(2, 5); out.prompt = sc(2); goHole(2, false); delShot(2, 0); out.promptDel = sc(2); bcNative.cmd('undo', 2); out.promptUndo = sc(2);
     return { ...out, tot: totals() }; });
   ok('± and prompt scores survive gimmick, extra shot, shot delete, gimme and undo', ['start', 'gimmick', 'shot', 'del', 'delGimmick', 'gimme'].every(k => r[k] === 6) && r.prompt === 5 && r.promptDel === 5 && r.promptUndo === 5 && r.tot.str === 11 && r.tot.thru === 2, r);
-  r = await run(() => { goHole(3, true); bump(1); logShot(3, 0, null, { kind: 'Kick', note: '', counts: false }); const keep = rel(3); logShot(3, 0); const live = rel(3); goHole(5, false); for (let i = 0; i < 9; i++) bump(-1); const floor = H(5).par + rel(5); S.holes[5] = undefined; delete S.holes[5]; return { keep, live, par: H(3).par, floor }; });
+  r = await run(() => { goHole(3, true); bump(1); bump(1); logShot(3, 0, null, { kind: 'Kick', note: '', counts: false }); const keep = rel(3); logShot(3, 0); const live = rel(3); goHole(5, false); for (let i = 0; i < 9; i++) bump(-1); const floor = H(5).par + rel(5); S.holes[5] = undefined; delete S.holes[5]; return { keep, live, par: H(3).par, floor }; });
   ok('on a hole still being played: a free gimmick keeps the ±, a real stroke takes over; ± cannot go below 1', r.keep === 1 && r.live === 1 - r.par && r.floor === 1, r);
   // L: Complete / Gimme on an empty hole ask; nothing is booked; the pick closes the hole and moves on
   await kiowa();
@@ -220,7 +227,7 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   ok('a hole still being played shows its strokes, no ± and is not shared', r.row === '1…|' && !r.share7 && r.share5, r);
   // N: armed map taps do not survive a hole or tab change
   r = await run(() => { const out = {}; tapMode = 'pin'; stepHole(1); out.step = tapMode; onMapTap([33.57, -97.017]); out.pin = !!hs(viewHole).pin; tapMode = 'me'; document.querySelector('#tabs [data-t=card]').click(); document.querySelector('#tabs [data-t=hole]').click(); out.tab = tapMode;
-    const c = S.cur; viewHole = c; tapMode = 'pin'; advanceFrom(c); closeModal(); out.adv = tapMode; tab = 'pins'; render(); document.querySelector('.pinrow button[aria-label="Place the pin on the map"]').click(); out.fromPins = [tab, tapMode, viewHole]; tapMode = 'target'; target = null; return out; });
+    const c = S.cur; viewHole = c; tapMode = 'pin'; advanceFrom(c); closeModal(); out.adv = tapMode; tab = 'pins'; render(); document.querySelector('.pinrow button[aria-label^="Place the pin"]').click(); out.fromPins = [tab, tapMode, viewHole]; tapMode = 'target'; target = null; return out; });
   ok('Set pin / Me disarmed by a hole change, tab change and auto-advance; the Pins button still arms it', r.step === 'target' && !r.pin && r.tab === 'target' && r.adv === 'target' && r.fromPins.join() === 'hole,pin,1', r);
   // O: tees, format and names can be corrected mid-round with every score kept
   await kiowa('scramble');
