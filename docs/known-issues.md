@@ -41,9 +41,9 @@
 - Front/back definitions differ slightly from the phone (front is 0 when standing on the green on the phone, not on the Watch).
 
 ### Web app and data (not fixed, low priority)
-- Fairway polygons exist for only 15 of 36 holes in OSM, so FIR stats are blank on the rest.
+- (Fixed 2026-12-27) Fairway polygons exist for only 15 of 36 holes in OSM, so FIR stats are blank on the rest.
 - West 17's OSM hole line is 139 yd (Black is 178): it starts at a forward tee. Tee placement is unaffected (it walks back from the green by card yardage).
-- The 1 m green grids and the 5 m DEM disagree by up to ~6 m on 5 greens (East 2 worst); a shot from off the green to the pin can mix sources (~7 yd of plays-like).
+- (Fixed 2026-12-27) The 1 m green grids and the 5 m DEM disagree by up to ~6 m on 5 greens (East 2 worst); a shot from off the green to the pin can mix sources (~7 yd of plays-like).
 - `applyPinText` has no end anchor ("1 225" reads as depth 22) and does not clamp depth to the green.
 - In the sandbox, Open-Meteo fails CORS through the proxy; on GitHub Pages it works. Not an app bug.
 
@@ -74,3 +74,10 @@
 - Address: Tee18 says 903 Kiowa Dr W, TheGrint says 100 Navajo Trl; lkpoa.org only lists the POA office. The app shows the Tee18 one.
 - The Members tee marker colour is unknown; the app draws it purple.
 - No cart-path-only or local-rule notes yet (lkpoa.org's golf page is a JS shell with no course details).
+- Watch: no lake hazards at Lake Kiowa, and its carry numbers use the farthest corner of a hazard, so water carries can read long (holes 2, 7, 14, 15). Use the phone for water until `computeHazards` is ported.
+- Silver 3/16: 307/224 (TheGrint, GolfPass) vs 363/124 (Tee18, Golfify). A mapped tee box supports 307. Photograph the card on Dec 29.
+- The Members tee has its own handicap row on the club page (11,1,7,17,15,3,9,13,5,8,10,6,14,4,16,2,18,12); the app has only the men's row.
+### Native, still open after the 2026-12-27 audit (need a device test; exact fixes were written up by the checkers)
+- iPhone: a GPS fix that lands while the page loads is lost until the phone moves ~3 m; Precise Location off is never reported; GPS never stops after a round; the lock screen does not mark a from-the-tee number. Do NOT stop/start location in the background or inside `beginUpdates()`: it can end GPS for the round.
+- Watch: every workout session samples heart rate and `disableCollection` only stops saving it. The alternative (a background location session) loses the Fitness workout and needs `UIBackgroundModes: location`. Do NOT end the workout when `shots` is missing: a phone relaunch sends that too.
+

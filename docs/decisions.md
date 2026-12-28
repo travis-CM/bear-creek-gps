@@ -28,3 +28,11 @@
 - 2026-11-09: Trophy Club data stays. Pars, handicaps, yardages and ratings match TheGrint and the club card (270 values, 0 mismatches). Known geometric flaws are listed in known-issues.
 - 2026-11-09: the other session's Swift changes stay (nothing fails to compile by reading; several earlier findings are resolved or half-resolved). The removal of the keep-awake (screen can lock mid-round) is a battery decision Travis made; the web view may suspend while locked, which needs a device test.
 - 2026-12-27: Lake Kiowa scorecard follows TheGrint; Tee18 differs on Silver 3 (363 vs 307) and 16 (124 vs 224) and Black slope (132 vs 133). Lake Kiowa weather uses KGLE (nearest NWS station, ~11 mi) with wind from the Open-Meteo model at the course, same as Trophy Club.
+- 2026-12-27: USGS `exportImage` widens the requested box until pixels are square in degrees. The `dem` and `gz` bounds in course.json/build.py are what the tile really covers, not the bbox in osm.yml. Never add `adjustAspectRatio=false` without also restoring the requested bounds. verify.js checks 15 tees against USGS point elevations.
+- 2026-12-27: scoring rules. A score entered with ± or the prompt is final on a finished hole. Complete or Gimme on an empty hole asks for the score instead of booking par or 1. The first ± tap on an empty hole means par. Finishing with unscored holes asks first and names them.
+- 2026-12-27: the Watch and lock screen follow the hole being played (`S.cur`), unless GPS says the golfer stands on the browsed hole. Preview never starts a Live Activity.
+- 2026-12-27: "Still on N" pauses GPS auto-advance for 5 minutes. In a browser a weak fix waits 20 s before replacing a good one.
+- 2026-12-27: Lake Kiowa's lake is stored per hole in lk_lake.json (OSM relation 2142223 clipped to 110 m, islands cut out) and tagged `lake: 1`. Lakes and creeks are measured along the hole line on doglegs. The Watch leaves `lake` shapes out: its older reach/carry maths would show 326 on hole 9.
+- 2026-12-27: Lake Kiowa ratings follow the club's community page (72.7/132, 71.1/125, 68.3/114, 65.5/110, 59.1/95); yardages follow TheGrint/GolfPass.
+- 2026-12-27: build.py refuses to write course.json if holes, hazards, fairways, tees or green grids would be lost (`ALLOW_LOSS=1` to override).
+
