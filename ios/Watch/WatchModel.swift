@@ -155,7 +155,8 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
                 }
             }
             lm.desiredAccuracy = kCLLocationAccuracyBest
-            lm.distanceFilter = roaming ? 5 : kCLDistanceFilterNone
+            roaming = false             // wrist up: take the next fix however small the move
+            lm.distanceFilter = kCLDistanceFilterNone
         } else if stream {          // phone is showing our GPS: keep accuracy, just fewer fixes
             lm.distanceFilter = 5
         } else {
@@ -176,6 +177,11 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
 
     private func tick() {
         let now = Date()
+        // stopped inside the 5 m filter: no fix arrives to say so, and the last number could be about 5 yd off
+        if roaming, let l = last, now.timeIntervalSince(l.timestamp) > 4 {
+            roaming = false
+            lm.distanceFilter = kCLDistanceFilterNone
+        }
         if page != 0 && now.timeIntervalSince(pageAt) > 10 { resetView() }
         else if let d = detailAt, now.timeIntervalSince(d) > 10 { resetView() }
     }
