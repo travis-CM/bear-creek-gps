@@ -22,28 +22,55 @@ struct YProvider: TimelineProvider {
     }
 }
 
+private let orange = Color(red: 1.0, green: 0.60, blue: 0.0)
+
 struct YView: View {
     @Environment(\.widgetFamily) var family
     let e: YEntry
     var body: some View {
         switch family {
         case .accessoryCircular:
-            VStack(spacing: -2) {
-                Text("H\(e.hole)").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
-                Text(e.live ? "\(e.mid)" : "--").font(.system(size: 24, weight: .heavy, design: .rounded)).minimumScaleFactor(0.6)
+            ZStack {
+                AccessoryWidgetBackground()
+                VStack(spacing: -3) {
+                    Text("H\(e.hole)").font(.system(size: 11, weight: .bold)).foregroundStyle(orange)
+                    Text(e.live ? "\(e.mid)" : "--").font(.system(size: 19, weight: .heavy).monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.6).widgetAccentable()
+                }
+                .padding(.horizontal, 3)
             }
         case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: 0) {
-                Text("HOLE \(e.hole)").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
-                Text(e.live ? "\(e.mid) yds" : "-- yds").font(.system(size: 26, weight: .heavy, design: .rounded))
-                Text(e.live ? "F \(e.front > 0 ? String(e.front) : "—") · B \(e.back > 0 ? String(e.back) : "—")" : "Start a round").font(.system(size: 12, weight: .semibold))
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("HOLE \(e.hole)").font(.system(size: 12, weight: .bold)).foregroundStyle(orange)
+                    Text(e.live ? "\(e.mid)" : "--").font(.system(size: 42, weight: .heavy).monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.6).padding(.vertical, -7).widgetAccentable()
+                }
+                Spacer(minLength: 0)
+                if e.live {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        edge("BACK", e.back)
+                        edge("FRONT", e.front)
+                    }
+                } else {
+                    Text("Start a round").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .accessoryCorner:
-            Text(e.live ? "\(e.mid)" : "--").font(.system(size: 22, weight: .heavy, design: .rounded))
+            Text(e.live ? "\(e.mid)" : "--").font(.system(size: 22, weight: .heavy).monospacedDigit())
                 .widgetLabel("H\(e.hole) · F\(e.front > 0 ? String(e.front) : "—") B\(e.back > 0 ? String(e.back) : "—")")
         default:
             Text(e.live ? "H\(e.hole) \(e.mid) yds" : "GolfHub")
         }
+    }
+
+    private func edge(_ label: String, _ v: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(label).font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
+            Text(v > 0 ? String(v) : "—").font(.system(size: 18, weight: .bold).monospacedDigit())
+        }
+        .lineLimit(1)
     }
 }
 
