@@ -326,6 +326,13 @@ function plChips(r) {
   return out.join('');
 }
 
+const sgn = v => { const k = Math.round(v); return k ? (k > 0 ? '+' : '−') + Math.abs(k) : '0'; };
+function whyRow(r) { // the four parts of "plays like", one column each
+  const col = (l, v, d) => `<div><div class="lab">${l}</div><b>${v}</b><div class="cap">${d}</div></div>`, a = Math.round(Math.abs(r.aim));
+  return `<div class="why">${col('Slope', r.dh != null ? sgn(r.slope) : '—', r.dh != null ? `${r.dh >= 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.dh))} ft` : 'no data')}${col('Wind', wx ? sgn(r.wind) : '—', wx ? (r.head > 2 ? 'into' : r.head < -2 ? 'helping' : 'cross') : 'no data')}${col('Air', wx ? sgn(r.air) : '—', wx && wx.current ? Math.round(wx.current.temperature_2m) + '°' : 'no data')}${col('Aim', wx && a > 1 ? a + ' yd' : wx ? '0' : '—', wx && a > 1 ? (r.aim > 0 ? 'right' : 'left') : wx ? 'at the pin' : 'no data')}</div>`;
+}
+const two = (y, pl) => `<span class="v"><b>${Math.round(y)}</b><em>${Math.round(pl)}</em></span>`; // yards over plays-like
+
 /* ---------------- position ---------------- */
 function onCourse(p) { return p && distM(p, greenC(H(1))) < 3000; }
 // how long a fix stays "where I am": the iPhone app only sends a new fix after moving ~3 m, so standing on a tee for minutes is normal there; the browser sends them continuously
@@ -439,7 +446,7 @@ function trackHoleByGPS() {
   if (pendingScore && !$('#modal').innerHTML) scorePrompt(pendingScore);
 }
 function hs(n) { return S.holes[n] || (S.holes[n] = {shots: [], adj: null, done: false}); }
-function fmtDur(ms) { if (ms == null || ms < 0) return '—'; const m = Math.floor(ms / 60e3), h = Math.floor(m / 60); return h ? `${h}:${String(m % 60).padStart(2, '0')}` : `${m}m`; }
+function fmtDur(ms) { if (ms == null || ms < 0) return '—'; const m = Math.floor(ms / 60e3), h = Math.floor(m / 60); return h ? `${h}:${String(m % 60).padStart(2, '0')}` : `${m} min`; }
 function fmtClock(ts) { return ts ? new Date(ts).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '—'; }
 function holeTime(n) {
   const st = S && S.holes[n]; if (!st) return null;
@@ -741,7 +748,7 @@ function onMapTap(p) {
 }
 let holeUp = (load(LS_PREF) || {}).holeUp !== false, flying = null;
 function holeBearing(h) { return bearing(teePos(h), greenC(h)); }
-const MAP_PAD = {x: 70, top: 40, bot: 28}; // px kept clear for the control rails, the flag and the map credit
+const MAP_PAD = {x: 64, top: 40, bot: 28}; // px kept clear for the control rails, the flag and the map credit
 // fit points into the map with the map rotated so the hole runs bottom (tee) -> top (green)
 function fitRotated(pts, b) {
   const sz = map.getSize();
@@ -805,14 +812,15 @@ function drawMap() {
   initMap(); layers.clearLayers();
   const h = H(viewHole), pin = pinOf(viewHole), from = posFor(viewHole);
   { const [a, b] = h.line[0], box = [[a - .03, b - .03], [a - .03, b + .03], [a + .03, b + .03], [a + .03, b - .03]]; // the hole stays bright, its surroundings step back
-    [46, 66].forEach(r => L.polygon([box, holeOutline(h, r)], {stroke: false, fillColor: '#000', fillOpacity: .24, interactive: false}).addTo(layers)); }
+    [46, 66].forEach(r => L.polygon([box, holeOutline(h, r)], {stroke: false, fillColor: '#000', fillOpacity: .07, interactive: false}).addTo(layers)); }
   (h.fw || []).forEach(f => L.polygon(f, {color: '#d8f5c8', weight: 1, opacity: .7, fillColor: '#b9f09a', fillOpacity: .08, interactive: false}).addTo(layers));
   (h.cr || []).forEach(p => L.polygon(p, {color: '#58a8ff', weight: 1, fillColor: '#58a8ff', fillOpacity: .35, interactive: false}).addTo(layers)); // creek shown full length only on holes it affects
   h.hz.forEach(z => L.polygon(z.p, {color: z.t === 'b' ? '#ecd59c' : '#6db6f5', weight: 1.5, fillOpacity: .28, interactive: false}).addTo(layers));
   L.polygon(h.green, {color: '#fff', weight: 2, fillOpacity: .22, interactive: false}).addTo(layers);
   L.polyline(h.line, {color: '#fff', weight: 1.5, dashArray: '2 6', opacity: .6, interactive: false}).addTo(layers);
   teesOf(course()).forEach(t => { const p = teePos(h, t); const mine = t === tee(); L.circleMarker(p, {radius: mine ? 6 : 3.5, color: mine ? '#fff' : '#000', weight: mine ? 2 : 1, fillColor: TEE_COL[t], fillOpacity: 1, interactive: false}).addTo(layers); });
-  [100, 150, 200, 250].forEach(y => { const p = along(backLine(h), y / YD); if (yds(from, greenC(h)) > y + 25) { L.marker(p, {icon: icon('lay', `<span>${y}</span>`), interactive: false}).addTo(layers); } });
+  const len = h.yds[tee()], ypp = len / Math.max(80, $('#map').clientHeight - 68), clr = Math.max(12, ypp * 9); let last = 0; // yards per pixel at the fitted zoom; clr = what the player dot hides
+  [100, 150, 200, 250].forEach(y => { const p = along(backLine(h), y / YD); if (y < len - 15 && yds(from, p) > clr && (!last || (y - last) / ypp > 14)) { last = y; L.marker(p, {icon: icon('lay', `<span>${y}</span>`), interactive: false}).addTo(layers); } });
   if (!target) { const li = layupInfo(from, viewHole); // a tapped target takes over from the suggested one
     if (li.corner) L.marker(li.corner.p, {icon: icon('lead c', `<span>corner <b>${Math.round(li.corner.d)}</b></span>`), interactive: false}).addTo(layers);
     if (li.layup) L.marker(li.layup.p, {icon: icon('lead', `<span>lay up <b>${Math.round(li.layup.d)}</b></span>`), interactive: false}).addTo(layers); }
@@ -939,10 +947,10 @@ function render() {
   if (tab === 'hole') renderHole(); else { killMap(); if (tab === 'card') renderCard(); else if (tab === 'pins') renderPins(); else renderInfo(); }
 }
 function renderHeader() {
-  $('#hdrSub').innerHTML = `<b>${course()}</b>${tee()} tees`;
+  $('#hdrSub').innerHTML = `<b>${course()}</b>${tee()}`;
   if (S && S.started) {
     const t = totals(), pi = paceInfo();
-    $('#clock').innerHTML = `<b class="${relCls(t.r)}">${relStr(t.thru ? t.r : null)}</b>${t.thru ? ' thru ' + t.thru : ''} · ${fmtDur((S.ended || Date.now()) - S.started)}<br>hole ${fmtDur(holeTime(S.cur))}${pi && pi.done ? ` · <span class="${pi.diff > 3 ? 'over' : ''}">${pi.diff > 0 ? pi.diff + 'm behind' : Math.abs(pi.diff) + 'm ahead'}</span>` : ''}`;
+    $('#clock').innerHTML = `<b class="${relCls(t.r)}">${relStr(t.thru ? t.r : null)}</b>${t.thru ? ' thru ' + t.thru : ''} · ${fmtDur((S.ended || Date.now()) - S.started)}<br>hole ${fmtDur(holeTime(S.cur))}${pi && pi.done ? ` · <span class="${pi.diff > 3 ? 'over' : ''}">${pi.diff > 0 ? pi.diff + ' min behind' : Math.abs(pi.diff) + ' min ahead'}</span>` : ''}`;
   } else $('#clock').innerHTML = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
 }
 function renderBanner() {
@@ -971,12 +979,14 @@ function liveHtml(part) {
     // the big card says plainly where its number is measured from: a live fix, a spot you tapped, or the tee because GPS is missing, stale or on another hole
     const noFix = !!(S && S.started && !gpsOn && !manualMe);
     const lab = gpsOn ? '<span class="liveDot"></span>Live distance' : manualMe ? 'From your tapped spot' : 'From the tee · ' + (!gps ? 'no GPS' : Date.now() - gps.ts >= gpsMaxAge() ? 'GPS stale' : 'other hole');
-    const wxTxt = wx ? (wx.aged ? `weather ${wx.ageMin}m old` : 'wind ' + (pl.head > 2 ? 'into' : pl.head < -2 ? 'helping' : 'cross')) : (wxErr ? 'no weather · slope only' : 'weather loading');
-    const z = hz[0], hzTxt = z ? `<span>${hzIc(z.t)}<b>${Math.round(z.reach)}</b>${z.carry != null ? '/' + Math.round(z.carry) : ''}</span>` : '';
+    const wxTxt = wx ? (wx.aged ? `weather ${wx.ageMin} min old` : pl.head > 2 ? 'into wind' : pl.head < -2 ? 'downwind' : 'crosswind') : (wxErr ? 'slope only' : 'no wind yet');
+    const z = hz[0], hzTxt = z ? `<span>${hzIc(z.t)}<b>${Math.round(z.reach)}</b>${z.carry != null ? ' / ' + Math.round(z.carry) : ''}</span>` : '';
     const tgt = target ? `<div class="aim"><span>To target <b>${Math.round(yds(from, target))}</b>, then <b>${Math.round(yds(target, pin))}</b> to the pin</span><button class="x" aria-label="Clear target" onclick="target=null;render()">${ic('x')}</button></div>` : '';
-    return `<div class="dist big ${noFix ? 'nogps' : ''}"><div class="mid"><div class="lab">${lab}</div><div class="num">${Math.round(mid)}</div><div class="sub">yards to ${st.pin ? 'pin' : 'middle'}</div></div>
-    <div class="pls"><div class="lab">Plays like</div><div class="num">${Math.round(pl.total)}</div><div class="sub">${pl.dh != null ? (pl.dh >= 0 ? '▲' : '▼') + Math.abs(Math.round(pl.dh)) + ' ft · ' : ''}${wxTxt}</div></div></div>
-  <div class="strip"><span>H${n} · Par ${h.par}</span><span>F <b>${Math.round(fb.f)}</b></span><span>B <b>${Math.round(fb.b)}</b></span>${hzTxt}</div>${tgt}
+    // .mini waits behind .dist.big and is uncovered as the big numbers scroll away: no script, no change of height
+    return `<div class="mini ${noFix ? 'nogps' : ''}" aria-hidden="true"><span class="a">${gpsOn ? '<span class="liveDot"></span>' : noFix ? '<i>tee</i>' : ''}${Math.round(mid)}</span><span class="p"><small>plays<br>like</small>${Math.round(pl.total)}</span><span class="e">H${n} · Par ${h.par}<br>F <b>${Math.round(fb.f)}</b> B <b>${Math.round(fb.b)}</b></span></div>
+  <div class="dist big ${noFix ? 'nogps' : ''}"><div class="mid"><div class="lab">${lab}</div><div class="num">${Math.round(mid)}</div></div><div class="pls"><div class="lab">Plays like</div><div class="num">${Math.round(pl.total)}</div></div></div>
+  <div class="under2"><div class="subs"><span>yards to ${st.pin ? 'pin' : 'middle'}</span><span>${pl.dh != null && !(wx && wx.aged) ? (pl.dh >= 0 ? '▲ ' : '▼ ') + Math.abs(Math.round(pl.dh)) + ' ft · ' : ''}${wxTxt}</span></div>
+  <div class="strip"><span>F <b>${Math.round(fb.f)}</b></span><span>B <b>${Math.round(fb.b)}</b></span>${hzTxt}</div>${tgt}</div>
 `; // the big numbers need none of the layup / weather work below
   }
   let tgtHtml = '';
@@ -990,11 +1000,11 @@ function liveHtml(part) {
   const wxHtml = c ? (() => { const rel = c.wind_direction_10m - bearing(from, pin) + 180; return `<span class="chip"><b>${Math.round(c.temperature_2m)}°</b></span><span class="chip"><span class="windArrow" style="transform:rotate(${rel}deg)">${ic('up', 's')}</span> <b>${Math.round(c.wind_speed_10m)}</b> mph ${compass(c.wind_direction_10m)}, gust ${Math.round(c.wind_gusts_10m)}, ${pl.head > 2 ? '<b>into</b>' : pl.head < -2 ? '<b>helping</b>' : 'cross'}</span><span class="chip">${c.relative_humidity_2m}% humidity</span><span class="chip">${Math.round(c.surface_pressure)} hPa</span><span class="chip lng">${wxAge()}</span>`; })() : `<span class="chip">${wxErr || 'loading weather…'}</span>`;
   return `  <div class="gpsline"><span>${posLabel()}${tapMode === 'target' ? '. Tap the map to measure' : ''}</span></div>${NATIVE ? `<div class="srcs"><button class="sm ${gpsSrc === 'phone' ? 'on' : ''}" onclick="setGpsSource('phone')">${ic('phone')}Phone GPS</button><button class="sm ${gpsSrc === 'watch' ? 'on' : ''}" onclick="setGpsSource('watch')">${ic('watch')}Watch GPS${watchPaired ? '' : ' (not linked)'}</button></div>` : ''}
   ${tgtHtml}
+  <div class="card"><h3>Why it plays ${Math.round(pl.total)}</h3>${whyRow(pl)}<div class="chips">${wxHtml}</div></div>
   <div class="card"><div class="dist"><div><div class="lab">Front</div><div class="num sm2">${Math.round(fb.f)}</div><div class="pl">plays ${Math.round(fb.f + (pl.total - pl.d))}</div></div>
-    <div><div class="lab">Back</div><div class="num sm2">${Math.round(fb.b)}</div><div class="pl">plays ${Math.round(fb.b + (pl.total - pl.d))}</div></div></div>
-  <div class="chips">${plChips(pl)}</div><div class="chips">${wxHtml}</div></div>
-  ${(() => { const li = layupInfo(from, n); if (!li.layup && !li.corner) return ''; return `<div class="card" style="padding-top:9px;padding-bottom:9px">${li.corner ? `<div class="hz"><span>${ic('bend')} Dogleg ${li.corner.dir}, to the corner<div class="cap">${Math.round(li.corner.toPin)} from the corner to the pin</div></span><span><b>${Math.round(li.corner.d)}</b> <span class="warnTxt">(${Math.round(li.corner.pl)})</span></span></div>` : ''}${li.layup ? `<div class="hz"><span>${ic('target')} Lay up to leave ${li.layup.leave}</span><span><b>${Math.round(li.layup.d)}</b> <span class="warnTxt">(${Math.round(li.layup.pl)})</span></span></div>` : ''}</div>`; })()}
-  ${hz.length ? `<div class="card"><h3>Hazards within 300</h3><div class="cap" style="margin:2px 0 8px">Reach / carry <span class="warnTxt">(plays like)</span></div>${hz.map(z => `<div class="hz"><span>${hzIc(z.t)}${z.name}</span><span><b>${Math.round(z.reach)}</b> <span class="warnTxt">(${Math.round(z.reachPl)})</span> <span class="k">/</span> ${z.carry != null ? `<b>${Math.round(z.carry)}</b> <span class="warnTxt">(${Math.round(z.carryPl)})</span>` : '<span class="mut">—</span>'}</span></div>`).join('')}</div>` : ''}
+    <div><div class="lab">Back</div><div class="num sm2">${Math.round(fb.b)}</div><div class="pl">plays ${Math.round(fb.b + (pl.total - pl.d))}</div></div></div></div>
+  ${(() => { const li = layupInfo(from, n); if (!li.layup && !li.corner) return ''; return `<div class="card tight">${li.corner ? `<div class="hz">${ic('bend')}<span class="t">Dogleg ${li.corner.dir}, to the corner<div class="cap">${Math.round(li.corner.toPin)} from the corner to the pin</div></span>${two(li.corner.d, li.corner.pl)}</div>` : ''}${li.layup ? `<div class="hz">${ic('target')}<span class="t">Lay up to leave ${li.layup.leave}</span>${two(li.layup.d, li.layup.pl)}</div>` : ''}</div>`; })()}
+  ${hz.length ? `<div class="card"><h3>Hazards within 300</h3><div class="hz top"><span class="t warnTxt">Plays like in orange</span><span class="v">Reach</span><span class="v">Carry</span></div>${hz.map(z => `<div class="hz">${hzIc(z.t)}<span class="t">${z.name}</span>${two(z.reach, z.reachPl)}${z.carry != null ? two(z.carry, z.carryPl) : '<span class="v mut">—</span>'}</div>`).join('')}</div>` : ''}
   ${h.note ? `<div class="card">${ic('note')} ${esc(h.note)}</div>` : ''}
   ${mid <= 60 ? greenView(n, posFor(n)) : ''}
 `; // the green-slope picture only matters from inside ~60 yd; from the tee it just pushes the shot buttons down
@@ -1018,10 +1028,10 @@ function renderHole() {
   const n = viewHole, h = H(n), st = hs(n);
   const r = rel(n);
   const order = S.order, idx = order.indexOf(n);
-  const go = `<button class="tally" onclick="showScore()" aria-label="Go to the score for hole ${n}"><b class="${st.done || st.manual ? relCls(r) : ''}">${st.done || st.manual ? h.par + (r || 0) : counted(st)}</b><small>${st.done || st.manual ? 'Score' : 'Shots'}${ic('down', 's')}</small></button>`;
+  const go = `<button class="tally" onclick="finishSheet()" aria-haspopup="dialog" aria-label="${st.done || st.manual ? 'Score' : 'Shots'} ${strokesOf(n)}. Finish hole ${n}"><small>${st.done || st.manual ? 'Score' : 'Shots'}</small><b class="${st.done || st.manual ? relCls(r) : ''}">${strokesOf(n)}</b><em>${st.done ? 'Edit' : 'Finish'}</em></button>`;
   const dockHtml = S.preview ? `<div class="two"><button class="pri" onclick="S=null;render()">${ic('left')}Back to round setup</button></div>`
-    : S.mode === 'scramble' ? `<div class="q">Stroke <b>${counted(st) + 1}</b>: whose shot did the team use?</div><div class="players">${go}${S.players.map((p, i) => p ? `<button onclick="logShot(${n},${i})"><span>${esc(p)}</span></button>` : '').join('')}</div>`
-    : `<div class="q">Hole ${n}, stroke <b>${counted(st) + 1}</b></div><div class="players">${go}<button class="pri" onclick="logShot(${n},null)">${ic('plus')}Shot</button><button onclick="logShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">${ic('plus')}Penalty</button></div>`;
+    : S.mode === 'scramble' ? `<div class="q">Stroke <b>${counted(st) + 1}</b>: whose shot was used?</div><div class="players">${go}${S.players.map((p, i) => p ? `<button class="${/\S{8}/.test(p) ? 'lng' : ''}" aria-label="Use ${esc(p)}'s shot" onclick="logShot(${n},${i})"><span>${esc(p.trim().split(/\s+/)[0])}</span>${/\s/.test(p.trim()) ? `<span class="sn">${esc(p.trim().split(/\s+/).slice(1).join(' '))}</span>` : ''}</button>` : '').join('')}</div>`
+    : `<div class="q">Hole ${n}, stroke <b>${counted(st) + 1}</b></div><div class="players">${go}<button class="pri" onclick="logShot(${n},null)">${ic('plus')}Shot</button><button class="pen" onclick="logShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">${ic('plus')}Penalty</button></div>`;
   const shots = st.shots.map((s, i) => {
     const k = st.shots.slice(0, i + 1).filter(x => !x.g || x.g.counts).length, dd = shotDist(n, i);
     return s.g ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(s.g.kind)}${s.g.note ? ' — ' + esc(s.g.note) : ''}${s.p != null && S.players[s.p] ? ' · ' + esc(S.players[s.p]) : ''}${s.g.counts ? ' <b>(+1 stroke)</b>' : ''}</span><button class="x" aria-label="Delete shot" onclick="delShot(${n},${i})">${ic('x')}</button></div>`
@@ -1033,22 +1043,22 @@ function renderHole() {
   ${n === S.cur || S.preview ? '' : `<div class="browse"><span>You're playing hole ${S.cur}</span><button class="sm" onclick="goHole(${n},true)">Make ${n} current</button></div>`}`;
   const mapHtml = `
   <div class="rail l"><button class="${tapMode === 'target' ? 'dflt' : ''}" onclick="tapMode='target';render()">${ic('target')}Target</button><button class="${tapMode === 'pin' ? 'on' : ''}" onclick="tapMode='pin';render()">${ic('flag')}Set pin</button><button class="${tapMode === 'me' ? 'on' : ''}" onclick="if(manualMe){manualMe=null;tapMode='target'}else tapMode='me';render()">${ic('pin')}${manualMe ? 'Use GPS' : 'Me'}</button></div>
-  <div class="rail r"><button onclick="flyover()" title="Flyover">${ic('play')}Flyover</button><button class="${holeUp ? 'on' : ''}" onclick="toggleHoleUp()" title="Hole-up map">${ic('up')}Hole up</button><button onclick="fitHole(true)" title="Fit the hole">${ic('fit')}Fit</button></div>
+  <div class="rail r"><button onclick="flyover()" title="Flyover" aria-label="Flyover, tee to green">${ic('play')}Flyover</button><button class="${holeUp ? 'on' : ''}" onclick="toggleHoleUp()" title="Hole-up map" aria-label="Hole-up map" aria-pressed="${holeUp}">${ic('up')}Hole up</button><button onclick="fitHole(true)" title="Fit the hole" aria-label="Fit the hole on the map">${ic('fit')}Fit</button></div>
   ${tapMode !== 'target' ? `<div class="hint">Tap to place ${tapMode === 'pin' ? 'the pin' : 'yourself'}</div>` : ''}`;
   const bodyHtml = `
   <div id="live">${(lastLiveHtml = liveHtml())}</div>
   ${S.preview ? `<div class="card"><h3>Preview</h3><div class="cap">You're browsing holes. Nothing is scored until you start a round.</div></div>` : `<div class="card" id="scoreCard">
-    <div class="hd"><h3>${S.mode === 'scramble' ? 'Team shots' : 'Shots'}, hole ${n}</h3><button class="sm line" onclick="startDictation()">${ic('mic')}Dictate</button>${S.mode === 'scramble' ? `<button class="sm line" onclick="gimmickSheet()">${ic('dice')}Gimmick</button>` : ''}</div>
+    <div class="hd"><h3>Hole ${n} shots</h3><button class="sm line" onclick="startDictation()">${ic('mic')}Dictate</button>${S.mode === 'scramble' ? `<button class="sm line" onclick="gimmickSheet()">${ic('dice')}Gimmick</button>` : ''}</div>
     <div class="shots">${shots || `<div class="cap">No shots yet. After each shot, go to the ball you are playing next, then tap ${S.mode === 'scramble' ? 'whose shot it was' : '+ Shot'} below. The distance is measured from the tee or the last ball.</div>`}</div>
-    ${(() => { const s = holeStats(S, n) || {putts: 0, gir: null, fir: null}; const b = (on, txt, fn) => `<button class="sm ${on ? 'on' : ''}" onclick="${fn}">${txt}</button>`;
-      return `<div style="margin-top:14px">${h.par >= 4 ? `<div class="stat"><span>Fairway</span>${b(s.fir === 'L', 'Left', `setStat(${n},'fir','L')`)}${b(s.fir === 'hit', 'Hit', `setStat(${n},'fir','hit')`)}${b(s.fir === 'R', 'Right', `setStat(${n},'fir','R')`)}</div>` : ''}
-        <div class="stat"><span>Green in reg</span>${b(s.gir === true, 'Yes', `setStat(${n},'gir',true)`)}${b(s.gir === false, 'No', `setStat(${n},'gir',false)`)}</div>
-        <div class="stat"><span>Putts</span><button class="sm" aria-label="One putt fewer" onclick="bumpPutts(-1)">${ic('minus')}</button><span class="v">${s.putts}</span><button class="sm" aria-label="One putt more" onclick="bumpPutts(1)">${ic('plus')}</button></div>
-        <div class="cap">Filled in from your shots. Tap to correct.</div></div>`; })()}
     ${(() => { const live = !st.done && !st.manual, c = counted(st); // mid-hole: strokes so far, not a ± that reads like a final score
-      const big = live ? (c ? String(c) : '—') : (r == null ? 'E' : relStr(r));
-      const sub = live ? (c ? `stroke${c > 1 ? 's' : ''} so far · par ${h.par} · tap ± to set the score` : 'no strokes yet · tap ± to set the score') : `${h.par + r} strokes${st.manual && c ? ' · <span class="warnTxt">override (' + c + ' logged)</span>' : ''}`;
+      const big = strokesOf(n);
+      const sub = live ? (c ? `stroke${c > 1 ? 's' : ''} so far · par ${h.par}` : 'shots so far · par ' + h.par) : `${r ? relStr(r) : 'Even'} · par ${h.par}${st.manual && c ? '<br><span class="warnTxt">set by hand, ' + c + ' logged</span>' : ''}`;
       return `<div class="score"><button class="pm" aria-label="One stroke fewer" onclick="bump(-1)">${ic('minus')}</button><div class="val"><div class="rel ${live ? '' : relCls(r)}">${big}</div><div class="cap" style="margin-top:6px">${sub}</div></div><button class="pm" aria-label="One stroke more" onclick="bump(1)">${ic('plus')}</button></div>`; })()}
+    ${(() => { const s = holeStats(S, n) || {putts: 0, gir: null, fir: null}; const b = (on, txt, fn) => `<button class="${on ? 'on' : ''}" aria-pressed="${!!on}" onclick="${fn}">${txt}</button>`;
+      return `<div class="stats">${h.par >= 4 ? `<div class="stat"><span>Fairway</span><div class="seg">${b(s.fir === 'L', 'Left', `setStat(${n},'fir','L')`)}${b(s.fir === 'hit', 'Hit', `setStat(${n},'fir','hit')`)}${b(s.fir === 'R', 'Right', `setStat(${n},'fir','R')`)}</div></div>` : ''}
+        <div class="stat"><span>Green in reg</span><div class="seg">${b(s.gir === true, 'Yes', `setStat(${n},'gir',true)`)}${b(s.gir === false, 'No', `setStat(${n},'gir',false)`)}</div></div>
+        <div class="stat"><span>Putts</span><div class="seg"><button aria-label="One putt fewer" onclick="bumpPutts(-1)">${ic('minus')}</button><span class="v">${s.putts}</span><button aria-label="One putt more" onclick="bumpPutts(1)">${ic('plus')}</button></div></div>
+        <div class="cap">Filled in from your shots. Tap to correct.</div></div>`; })()}
     <button class="line wide" onclick="gimme()">Gimme: add last stroke, close hole ${n}</button>
     <button class="pri wide go" onclick="completeHole()">${st.done ? ic('check') + 'Completed: save and next' : 'Complete hole ' + n + (idx === order.length - 1 ? ' (finish round)' : '')}</button>
   </div>`}`;
@@ -1060,6 +1070,18 @@ function renderHole() {
   const fresh = !map;
   drawMap();
   if (fresh) setTimeout(() => { if (map) { map.invalidateSize(); fitHole(true); } }, 80);
+}
+$('#main').addEventListener('scroll', e => { // once the digits start to slide off the top, show the compact row instead (paint only, nothing moves)
+  const m = e.currentTarget, d = tab === 'hole' && $('#liveTop .dist.big');
+  m.classList.toggle('compact', !!d && m.scrollTop > d.offsetTop - m.offsetTop + 36);
+}, {passive: true});
+function strokesOf(n) { const st = hs(n); return st.done || st.manual ? H(n).par + (rel(n) || 0) : counted(st); } // the one stroke count the dock, the stepper and the finish sheet show
+function finishSheet() { // two taps to close a hole from anywhere on the page; if GPS moves on to the next hole while this is open, the buttons only close it
+  const n = viewHole, st = hs(n), h = H(n), k = strokesOf(n), set = st.done || st.manual, t0 = Date.now(), go = f => `if(Date.now()-${t0}<500)return;const v=viewHole;closeModal();if(v===${n})${f}`; // a double tap on Finish must not land on Complete
+  modal(`<h3>Finish hole ${n}</h3><div class="score plain"><button class="pm" aria-label="One stroke fewer" onclick="bump(-1);finishSheet()">${ic('minus')}</button><div class="val"><div class="rel ${set ? relCls(rel(n)) : ''}">${k}</div><div class="cap">${!k ? 'No shots logged. Completing records a par ' + h.par : (k === 1 ? 'stroke' : 'strokes') + ' on a par ' + h.par}</div></div><button class="pm" aria-label="One stroke more" onclick="bump(1);finishSheet()">${ic('plus')}</button></div>
+    <button class="pri wide go" onclick="${go('completeHole()')}">${st.done ? 'Save and next' : 'Complete hole ' + n}</button>
+    ${st.done ? '' : `<button class="line wide" onclick="${go('gimme()')}">Gimme: add last stroke and finish</button>`}
+    <div class="row foot"><button class="line" onclick="closeModal()">Not yet</button><button class="line" onclick="${go('showScore()')}">Shots and stats</button></div>`);
 }
 function showScore() { const c = $('#scoreCard'); if (c) $('#main').scrollTop += c.getBoundingClientRect().bottom - $('#holeDock').getBoundingClientRect().top; } // bring the score and Complete button down to the thumb
 function bump(d) { const n = viewHole, st = hs(n); const base = rel(n) != null ? rel(n) : 0; st.adj = base + d; st.manual = true; if (S.pendingScore === n) S.pendingScore = null; save(); render(); }
@@ -1153,7 +1175,7 @@ function renderStaticCard() {
   const pick = cardSel.tee && cardSel.hole ? `<div style="margin-top:12px"><b style="font-size:28px;font-weight:800">${cr.holes[cardSel.hole - 1].yds[cardSel.tee]} yds</b><div class="cap">Hole ${cardSel.hole} from the ${cardSel.tee} tees · par ${cr.holes[cardSel.hole - 1].par} · hcp ${cr.holes[cardSel.hole - 1].hcp}</div></div>` : '';
   $('#main').innerHTML = `<div class="card"><h2>Scorecard</h2><div class="mut" style="margin:4px 0 16px">${esc(club().name)}, ${cn}</div><div class="segs">${coursesOfClub(clubOf(cn)).map(c => `<button class="${cn === c ? 'on' : ''}" onclick="${S ? '' : `setCourse('${c}');`}render()" ${S && S.course !== c ? 'disabled' : ''}>${c}</button>`).join('')}</div>
     ${pick || '<div class="cap" style="margin-top:12px">Tap a tee and a hole number to highlight them. Tap again to clear.</div>'}</div>
-  <div class="card" style="padding:0 8px 12px">${scorecardTable(cn, cardSel.tee, cardSel.hole, true)}</div>
+  <div class="card tbl">${scorecardTable(cn, cardSel.tee, cardSel.hole, true)}</div>
   <div class="card cap">${esc(cr.blurb)}</div>`;
 }
 function renderCard() {
@@ -1177,10 +1199,10 @@ function renderCard() {
   }
   const pi = paceInfo();
   $('#main').innerHTML = `<div class="card"><input class="ttl" aria-label="Round name" value="${esc(S.name || '')}" placeholder="Round name" oninput="S.name=this.value;save();renderHeader()">
-    <div class="total"><div class="big ${relCls(t.r)}">${t.thru ? relStr(t.r) : 'E'}</div><div>${t.thru ? `<b>${t.str} strokes</b> thru ${t.thru}` : 'No holes scored yet'}<div class="cap">${S.course} · ${S.tee} · ${S.mode === 'scramble' ? 'Scramble' : 'Solo'}</div></div></div>
-    <div class="cap">Started ${fmtClock(S.started)}${S.ended ? ' · finished ' + fmtClock(S.ended) : ''} · elapsed ${fmtDur((S.ended || Date.now()) - (S.started || Date.now()))}${pi && pi.done ? ` · ${pi.diff > 0 ? pi.diff + ' min behind' : Math.abs(pi.diff) + ' min ahead of'} a 4:12 pace` : ''}</div></div>
-  <div class="card" style="padding:0 8px 12px"><table class="rnd"><tr><th>#</th><th>Par</th><th>Hcp</th><th>Yds</th><th>Score</th><th>±</th><th>Time</th></tr>${half(1, 9, 'Out')}${half(10, 18, 'In')}</table>
-    <div class="cap" style="padding:10px 8px 0">Tap a row to open that hole. Hole time runs from GPS arrival to departure when available, otherwise from start to Complete hole.</div></div>
+    <div class="cap" style="margin-top:8px">${S.course} · ${S.tee} · ${S.mode === 'scramble' ? 'Scramble' : 'Solo'}</div>
+    <div class="total"><div class="big ${relCls(t.r)}">${t.thru ? relStr(t.r) : 'E'}</div><div class="kv"><div><b>${t.str}</b>strokes thru ${t.thru}</div><div><b>${fmtDur((S.ended || Date.now()) - (S.started || Date.now()))}</b>elapsed</div><div><b>${fmtClock(S.started)}</b>started${S.ended ? ', done ' + fmtClock(S.ended) : ''}</div><div>${pi && pi.done ? `<b>${Math.abs(pi.diff)} min ${pi.diff > 0 ? 'behind' : 'ahead'}</b>of a 4:12 pace` : '<b>—</b>4:12 pace'}</div></div></div></div>
+  <div class="card tbl"><table class="rnd"><tr><th>#</th><th>Par</th><th>Hcp</th><th>Yds</th><th>Score</th><th>±</th><th>Time</th></tr>${half(1, 9, 'Out')}${half(10, 18, 'In')}</table>
+    <div class="cap" style="padding-top:10px">Tap a row to open that hole. Hole time runs from GPS arrival to departure when available, otherwise from start to Complete hole.</div></div>
   ${(() => { const s = roundStats(S); if (!s.thru) return '';
     const past = Object.values(rounds()).filter(r => r.id !== S.id && r.order && r.started && C.courses[r.course] && clubOf(r.course) === clubOf(S.course)).map(r => ({r, s: roundStats(r)})).filter(x => x.s.thru >= 9).sort((x, y) => y.r.started - x.r.started).slice(0, 5);
     return `<div class="card"><h3>${S.mode === 'scramble' ? 'Team' : 'Your'} stats</h3>
@@ -1188,7 +1210,7 @@ function renderCard() {
       <div style="margin-top:14px;font-size:16px">${s.dist.eagle ? s.dist.eagle + ' eagle · ' : ''}${s.dist.birdie} birdie · ${s.dist.par} par · ${s.dist.bogey} bogey · ${s.dist.dbl} double+</div>
       ${past.length ? `<div style="margin-top:18px"><b>Last ${past.length} round${past.length > 1 ? 's' : ''}</b><table style="margin-top:4px"><tr><th class="l">Date</th><th>Score</th><th>FIR</th><th>GIR</th><th>Putts/18</th></tr>${past.map(x => `<tr><td class="l">${new Date(x.r.started).toLocaleDateString([], {month: 'short', day: 'numeric'})}</td><td class="${relCls(x.s.rel)}">${relStr(x.s.rel)} <span class="mut small">(${x.s.thru})</span></td><td>${pct(x.s.fh, x.s.ft)}</td><td>${pct(x.s.gh, x.s.gt)}</td><td>${(x.s.putts / Math.max(1, x.s.ph) * 18).toFixed(0)}</td></tr>`).join('')}</table></div>` : ''}</div>`; })()}
   ${use}
-  <div class="card" style="padding:20px 8px 12px"><h3 style="padding:0 8px 8px">All tees</h3>${scorecardTable(S.course, S.tee, S.ended ? null : S.cur, false)}</div>
+  <div class="card"><h3 style="padding-bottom:4px">All tees</h3>${scorecardTable(S.course, S.tee, S.ended ? null : S.cur, false)}</div>
   ${S.ended || Object.values(S.holes).some(x => x.done) ? '' : `<div class="card"><h3>Starting hole</h3><div class="cap" style="margin:2px 0 12px">Shotgun start. You can change it until the first hole is scored.</div>${startGrid('setStart(N)', S.order[0])}</div>`}
   <div class="card row"><button class="line" onclick="shareCard()">${ic('share')}Share card</button>${S.ended ? `<button class="line" onclick="reopenRound()">${ic('undo')}Reopen round</button>` : `<button class="bad" onclick="endRound()">Finish round</button>`}</div>`;
 }
@@ -1203,7 +1225,7 @@ function showPhoto() { let p = null; try { p = localStorage.getItem(photoKey());
 function removePhoto() { if (!confirm('Remove the pin sheet photo?')) return; try { localStorage.removeItem(photoKey()); localStorage.removeItem(photoKey() + '_ts'); } catch (e) {} render(); }
 function renderPins() {
   let photo = null, photoTs = 0; try { photo = localStorage.getItem(photoKey()); photoTs = +localStorage.getItem(photoKey() + '_ts') || 0; } catch (e) {}
-  const rows = S ? S.order.map(n => { const st = hs(n), h = H(n), g = greenAxis(h); return `<div class="pinrow"><span class="n">${n}</span>${st.pin ? `<button class="d" aria-label="Clear the pin on hole ${n}" onclick="hs(${n}).pin=null;save();render()"><b>Pin set ${ic('x', 's')}</b>${Math.round(g.depthYds)} yd deep</button>` : `<span class="d">Middle<br>${Math.round(g.depthYds)} yd deep</span>`}${[['F', 'Front'], ['M', 'Middle'], ['B', 'Back']].map(([k, w], i) => `<button class="sm" aria-label="Hole ${n} pin ${w}" onclick="quickPin(${n},${[0.25, 0.5, 0.75][i]})">${k}</button>`).join('')}<button class="sm line" aria-label="Place the pin on the map" onclick="tab='hole';tapMode='pin';goHole(${n},false)">${ic('pin')}</button></div>`; }).join('') : '';
+  const rows = S ? S.order.map(n => { const st = hs(n), h = H(n), g = greenAxis(h), at = pinSpot(h, g, st.pin); return `<div class="pinrow"><span class="n">${n}</span>${st.pin ? `<button class="d" aria-label="Clear the pin on hole ${n}" onclick="hs(${n}).pin=null;save();render()"><b>${{F: 'Front', M: 'Middle', B: 'Back'}[at.k]} ${ic('x', 's')}</b>${at.y} of ${Math.round(g.depthYds)} yd</button>` : `<span class="d">Middle<br>${Math.round(g.depthYds)} yd deep</span>`}${[['F', 'Front'], ['M', 'Middle'], ['B', 'Back']].map(([k, w], i) => `<button class="sm ${at.k === k ? 'on' : ''}" aria-pressed="${at.k === k}" aria-label="Hole ${n} pin ${w}" onclick="quickPin(${n},${[0.25, 0.5, 0.75][i]})">${k}</button>`).join('')}<button class="sm line" aria-label="Place the pin for hole ${n} on the map" onclick="tab='hole';tapMode='pin';goHole(${n},false)">${ic('pin')}</button></div>`; }).join('') : '';
   $('#main').innerHTML = `<div class="card"><h2>Pins</h2><div class="mut" style="margin-top:4px">Snap the pin sheet the starter hands out. It stays on this phone so you can check it on every hole.</div>
     <button class="${photo ? 'line' : 'pri'} wide" style="margin-top:16px" onclick="$('#photoIn').click()">${ic('cam')}${photo ? 'Retake photo' : 'Take photo of pin sheet'}</button>
     ${photo ? `<img id="photo" src="${photo}" alt="Pin sheet" onclick="showPhoto()"><div class="row" style="margin-top:6px"><span class="cap">${photoTs ? 'Taken ' + new Date(photoTs).toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ' + fmtClock(photoTs) + '. ' : ''}Tap the photo to enlarge it.</span><button class="sm bad fit" onclick="removePhoto()">${ic('trash')}Remove</button></div>` : ''}</div>
@@ -1211,6 +1233,11 @@ function renderPins() {
   <div class="card"><h3>Type exact pins</h3><div class="cap" style="margin:2px 0 12px">One per line: hole, yards on, then left or right yards. For example 1 22 L4, or 2 12, or 4 18 C.</div>
     <textarea id="pinTxt" aria-label="Exact pins" rows="5" placeholder="1 22 L4&#10;2 12&#10;3 30 R6" oninput="window._pinTxt=this.value">${esc(window._pinTxt || '')}</textarea><button class="${photo ? 'pri' : 'line'} wide" onclick="applyPinText()">Apply pins</button>
     <div id="pinMsg" class="cap" style="margin-top:8px"></div></div>` : '<div class="card mut">Start a round to set the pins hole by hole.</div>'}`;
+}
+function pinSpot(h, g, pin) { // which third of the green the pin is in, and how many yards on; no pin set = middle
+  if (!pin) return {k: 'M', y: Math.round(g.depthYds / 2)};
+  const v = xy(pin, g.a), y = (v[0] * g.dir[0] + v[1] * g.dir[1] - g.s0) * YD, f = y / (g.depthYds || 1);
+  return {k: f < 1 / 3 ? 'F' : f > 2 / 3 ? 'B' : 'M', y: Math.max(0, Math.round(y))};
 }
 function quickPin(n, f) { const h = H(n), g = greenAxis(h); hs(n).pin = pinFromDepth(h, g.depthYds * f, 0); save(); render(); }
 function applyPinText() {
@@ -1241,8 +1268,9 @@ function renderInfo() {
     <div style="margin-top:10px"><a class="lnk" href="tel:${dg.length === 10 ? '+1' : ''}${dg}">${ic('call')}Pro shop ${esc(cl.phone)}</a>${lk ? `<a class="lnk" target="_blank" href="${lk.site}">${ic('web')}Club website</a><a class="lnk" target="_blank" href="${lk.tee}">${ic('clock')}Tee times</a>` : ''}</div><div class="cap">${esc(cl.addr)}</div></div>`;
   $('#main').innerHTML = `
   <div class="card"><h2>Weather</h2>
-    ${c ? `<div class="wx"><div class="big">${Math.round(c.temperature_2m)}°</div><div class="w">Wind ${Math.round(c.wind_speed_10m)} mph ${compass(c.wind_direction_10m)}<br><span class="mut">Gusts ${Math.round(c.wind_gusts_10m)}</span></div></div>
-    <div class="cap">Feels ${Math.round(c.apparent_temperature)}° · humidity ${c.relative_humidity_2m}% · pressure ${Math.round(c.surface_pressure)} hPa${wx.daily ? ' · sunrise ' + wx.daily.sunrise[0].slice(11) : ''}<br>Air density ${((rho / RHO0 - 1) * 100).toFixed(1)}% vs. standard (70°F, sea level): the ball flies about ${Math.abs((rho / RHO0 - 1) * 55).toFixed(1)}% ${rho > RHO0 ? 'shorter' : 'farther'}<br>${wxAge()}</div>${hourly}` : `<div class="mut">${wxErr || 'Loading…'}</div>`}</div>
+    ${c ? `<div class="wx"><div class="big">${Math.round(c.temperature_2m)}°</div><div class="w">Wind ${Math.round(c.wind_speed_10m)} mph ${compass(c.wind_direction_10m)}<br><span class="cap">Gusts ${Math.round(c.wind_gusts_10m)} · feels ${Math.round(c.apparent_temperature)}°</span></div></div>
+    <div class="kv"><div><b>${c.relative_humidity_2m}%</b>humidity</div><div><b>${Math.round(c.surface_pressure)} hPa</b>pressure</div><div><b>${Math.abs((rho / RHO0 - 1) * 55).toFixed(1)}% ${rho > RHO0 ? 'shorter' : 'farther'}</b>ball flight, air ${((rho / RHO0 - 1) * 100).toFixed(1).replace('-', '−')}% vs 70°F at sea level</div><div>${wx.daily ? `<b>${fmtClock(new Date(wx.daily.sunrise[0]).getTime())}</b>sunrise` : ''}</div></div>
+    <div class="cap">${wxAge()}</div>${hourly}` : `<div class="mut">${wxErr || 'Loading…'}</div>`}</div>
   <div class="card"><div class="opt"><div><h3>Auto-advance holes</h3><div class="cap" style="margin-top:4px">When you walk to the next tee, move to that hole and ask for the score of the one you just finished.</div></div><button class="switch ${pref.autoAdv !== false ? 'on' : ''}" role="switch" aria-checked="${pref.autoAdv !== false}" aria-label="Auto-advance holes" onclick="pref.autoAdv=pref.autoAdv===false;savePref();render()"><i></i></button></div></div>
   <div class="card"><h3>Favorite layup distance</h3><div class="cap" style="margin:4px 0 12px">Used for the "lay up to leave" number.</div><div class="segs">${[60, 80, 100, 120, 140].map(v => `<button class="sm ${(pref.layup || 100) === v ? 'on' : ''}" onclick="pref.layup=${v};savePref();render()">${v}</button>`).join('')}</div></div>
   <div class="card"><h3>Offline maps</h3><div class="cap" style="margin:4px 0 12px">Save the satellite map on this phone so holes load instantly and work with no signal.</div><div class="row"><button class="line fit" onclick="downloadOffline()">${ic('save')}Save maps offline</button><span class="cap" id="offStat">${offlineStatus()}</span></div></div>
