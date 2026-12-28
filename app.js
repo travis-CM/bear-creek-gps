@@ -4,7 +4,7 @@ const $ = s => document.querySelector(s);
 const YD = 1.09361;
 const LS_KEY = 'bcgps_round_v1', LS_PHOTO = 'bcgps_photo_v1', LS_PREF = 'bcgps_pref_v1';
 const TEES = ['Black', 'Blue', 'Silver', 'Red']; // fallback only: courses carry their own tee list (course.json `tees`)
-const TEE_COL = {Black: '#111', Blue: '#2f6bff', Silver: '#c8c8c8', Red: '#e33', Copper: '#b87333', White: '#f2f2f2', Gold: '#d4af37', Junior: '#6fbf73'};
+const TEE_COL = {Black: '#111', Blue: '#2f6bff', Silver: '#c8c8c8', Red: '#e33', Copper: '#b87333', White: '#f2f2f2', Gold: '#d4af37', Junior: '#6fbf73', Green: '#2e9e4f', Members: '#7a5cff', Yellow: '#f2d22e'};
 const BC_CLUB = {name: 'Bear Creek Golf Club', short: 'Bear Creek', place: 'DFW Airport, TX', addr: '3500 Bear Creek Ct, DFW Airport, TX', phone: '972-456-3200', courses: ['West', 'East']}; // fallback if course.json has no clubs
 const CLUB_LINKS = {bc: {site: 'https://arcisgolf.com/clubs/bear-creek-golf-club/golf-course', tee: 'https://bearcreektxpp.ezlinksgolf.com/index.html#/preSearch'}}; // club web links (only where known)
 const PACE_MIN = {3: 12, 4: 14, 5: 17}; // target minutes per hole (~4h12m)
@@ -220,7 +220,7 @@ const WX_TTL = 2 * 60e3; // refresh every 2 minutes
 let wxModel = null, wxObs = null, wxLoading = false;
 // nearest NWS station per club: [id, label, station elevation ft for sea-level -> station pressure]
 // 4th field: take wind from the forecast model at your GPS spot instead (station too far for local wind)
-const WX_STN = {bc: ['KDFW', 'DFW Airport', 541, false], tcc: ['KAFW', 'Fort Worth Alliance', 722, true]}; // station elevations as NWS lists them (KDFW 164.9 m, KAFW 220.1 m)
+const WX_STN = {bc: ['KDFW', 'DFW Airport', 541, false], tcc: ['KAFW', 'Fort Worth Alliance', 722, true], lk: ['KGLE', 'Gainesville Airport', 840, true]}; // station elevations as NWS lists them (KDFW 164.9 m, KAFW 220.1 m, KGLE 256.0 m)
 function wxStn() { return WX_STN[clubOf(course())] || WX_STN.bc; }
 const WX_KEEP = 180 * 60e3, WX_WIND_KEEP = 90 * 60e3; // offline on the course: temperature and pressure age slowly (keep 3 h, shown as aged); wind does not (dropped after 90 min)
 function combineWx() {

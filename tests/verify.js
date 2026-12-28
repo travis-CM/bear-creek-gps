@@ -154,6 +154,9 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   // H: a Whitworth Junior round resumes with its tee
   r = await run(() => { const keepS = S; S = { id: 'rJ', name: 'J', course: 'Whitworth', tee: 'Junior', mode: 'solo', players: ['Me'], order: [...Array(18)].map((_, i) => i + 1), started: Date.now(), cur: 15, holes: {} }; fixTee(S); viewHole = 15; tab = 'hole'; render(); const t = document.querySelector('#main').textContent; const out = { tee: S.tee, bad: /NaN|undefined/.test(t), yds: /65 yds \(Junior\)/.test(t) }; S = keepS; viewHole = S.cur; render(); return out; });
   ok('Whitworth Junior round keeps its tee and renders', r.tee === 'Junior' && !r.bad && r.yds, r);
+  // I: a Lake Kiowa Green round renders its card yardage, KGLE weather and no NaN
+  r = await run(() => { const keepS = S; S = { id: 'rK', name: 'K', course: 'Kiowa', tee: 'Green', mode: 'solo', players: ['Me'], order: [...Array(18)].map((_, i) => i + 1), started: Date.now(), cur: 6, holes: {} }; fixTee(S); viewHole = 6; tab = 'hole'; render(); const t = document.querySelector('#main').textContent; const out = { tee: S.tee, club: clubOf('Kiowa'), stn: wxStn()[0], bad: /NaN|undefined/.test(t), yds: /562 yds \(Green\)/.test(t) }; S = keepS; viewHole = S.cur; render(); return out; });
+  ok('Lake Kiowa Green round renders with KGLE weather', r.club === 'lk' && r.stn === 'KGLE' && r.tee === 'Green' && !r.bad && r.yds, r);
   // 12: no NaN anywhere on hole/card/info after render
   r = await run(() => { const out = {}; for (const t of ['hole', 'card', 'pins', 'info']) { tab = t; render(); out[t] = /NaN|undefined/.test(document.querySelector('#main').textContent); } tab = 'hole'; render(); return out; });
   ok('no NaN/undefined text on any tab', Object.values(r).every(v => !v), r);
@@ -174,8 +177,8 @@ const ok = (name, cond, info) => { (cond ? logs : fails).push(`${cond ? 'PASS' :
   ok('forceUpdate offline does nothing', page.url() === url0);
   await ctx.setOffline(false);
   // 17: service worker + precache
-  r = await run(async () => { const reg = await navigator.serviceWorker.getRegistration(); const keys = await caches.keys(); const vk = keys.find(k => /^bcgps-v\d+$/.test(k)); const c = await caches.open(vk || 'bcgps-v0'); const ks = (await c.keys()).map(q => new URL(q.url).pathname); return { active: !!(reg && reg.active), keys, hasVendor: ks.some(k => k.endsWith('vendor/leaflet.js')), hasApp: ks.some(k => k.endsWith('/app.js')), hasTcc: ks.some(k => k.endsWith('/dem_tcc.bin')), count: ks.length }; });
-  ok('SW active, versioned precache holds vendor + app.js + dem_tcc.bin', r.active && r.hasVendor && r.hasApp && r.hasTcc, r);
+  r = await run(async () => { const reg = await navigator.serviceWorker.getRegistration(); const keys = await caches.keys(); const vk = keys.find(k => /^bcgps-v\d+$/.test(k)); const c = await caches.open(vk || 'bcgps-v0'); const ks = (await c.keys()).map(q => new URL(q.url).pathname); return { active: !!(reg && reg.active), keys, hasVendor: ks.some(k => k.endsWith('vendor/leaflet.js')), hasApp: ks.some(k => k.endsWith('/app.js')), hasTcc: ks.some(k => k.endsWith('/dem_tcc.bin')), hasLk: ks.some(k => k.endsWith('/dem_lk.bin')), count: ks.length }; });
+  ok('SW active, versioned precache holds vendor + app.js + dem_tcc.bin + dem_lk.bin', r.active && r.hasVendor && r.hasApp && r.hasTcc && r.hasLk, r);
   await page.screenshot({ path: __dirname + '/hole.png' });
   ok('no console errors during the run', errors.length === 0, errors);
   console.log(logs.join('\n')); console.log(fails.join('\n'));

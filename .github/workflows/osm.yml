@@ -49,8 +49,12 @@ jobs:
             sleep 15
           done
           curl -fsS -m 60 -o logo.new "https://arcisgolf.com/hubfs/Top%20Nav-Bear%20Creek%20Logo-2.svg" && grep -q "<svg" logo.new && mv logo.new logo.svg; rm -f logo.new
+          for i in 1 2 3; do
+            curl -sS -m 180 -o dem_lk.tif "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox=-97.0285,33.5535,-97.0065,33.5935&bboxSR=4326&imageSR=4326&size=410,890&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image" && python3 -c "from PIL import Image;Image.open('dem_lk.tif')" && break
+            rm -f dem_lk.tif; sleep 15
+          done
           python3 build.py
-          rm -f dem.tif dem_tcc.tif
+          rm -f dem.tif dem_tcc.tif dem_lk.tif
           test -f dem_tcc.bin || echo 'WARNING: no Trophy Club elevation'
       - name: Commit
         run: |

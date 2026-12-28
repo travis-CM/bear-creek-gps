@@ -81,8 +81,13 @@ SC = {
           'rating': {"Blue": "74.0 / 135", "Copper": "72.0 / 130", "White": "70.4 / 126", "Gold": "68.3 / 122", "Silver": "66.3 / 115", "Junior": "59.8 / 100"},
           'notes': {},
           'blurb': "Arthur Hills design (1975), named in 2008 for LPGA legend Kathy Whitworth. Tree-lined fairways, bunkered greens, natural water; the par-5 5th is the longest hole (610 from the Blue)."},
+ 'Kiowa': {'hcp': [11, 1, 13, 5, 17, 3, 9, 15, 7, 6, 10, 8, 14, 2, 16, 4, 18, 12],
+          'par': [4, 4, 4, 4, 3, 5, 4, 3, 4, 4, 5, 4, 3, 5, 4, 4, 3, 5],
+          'tees': {"Black": [380, 406, 390, 353, 188, 586, 393, 180, 323, 381, 548, 452, 148, 522, 351, 426, 180, 472], "Green": [360, 382, 379, 329, 170, 562, 365, 160, 282, 365, 527, 434, 130, 501, 342, 388, 160, 449], "Members": [360, 322, 312, 310, 170, 426, 320, 160, 272, 285, 482, 412, 130, 354, 342, 358, 160, 437], "Silver": [340, 322, 307, 214, 158, 426, 320, 135, 262, 285, 400, 412, 96, 354, 287, 224, 130, 437], "Yellow": [227, 220, 239, 195, 110, 263, 202, 71, 130, 209, 255, 250, 96, 240, 216, 57, 92, 260]},
+          'rating': {"Black": "72.7 / 133", "Green": "70.8 / 127", "Members": "67.7 / 119", "Silver": "65.0 / 111", "Yellow": "59.8 / 95"},
+          'notes': {},
+          'blurb': "Private lakeside course in the Lake Kiowa community. Par 72, 6,679 yd from the Black; par 5s are 6, 11, 14 and 18."},
 }
-
 
 # ---- creeks / streams (OSM waterway lines) -> corridor polygons clipped to the stretch near each hole ----
 def inv(x, y): return [round(y / KY + LAT0, 6), round(x / KX + LON0, 6)]
@@ -194,6 +199,25 @@ if os.path.exists('tcc_osm.json'):
     if 'Hogan' not in out['courses'] or 'Whitworth' not in out['courses']:
         sys.exit('Trophy Club inputs are present but the courses did not build (Hogan %d holes, Whitworth %d traced): refusing to write course.json without them' % (len(hog), len(tr.get('Whitworth', {}))))
 
+# ---- Lake Kiowa Golf Course (all 18 holes from OpenStreetMap) ----
+if os.path.exists('lk_osm.json'):
+    els = json.load(open('lk_osm.json'))['elements']
+    try: els = els + json.load(open('lk_water.json')).get('elements', [])
+    except Exception: print('no Lake Kiowa waterways', file=sys.stderr)
+    set_origin(33.573, -97.017)
+    holes = [e for e in els if e['tags'].get('golf') == 'hole']
+    greens = [P(e) for e in els if e['tags'].get('golf') == 'green' and P(e)]
+    tees = [P(e, 6) for e in els if e['tags'].get('golf') == 'tee' and P(e)]
+    bunkers = [P(e) for e in els if e['tags'].get('golf') == 'bunker' and P(e)]
+    water = [P(e, 6) for e in els if (e['tags'].get('golf') in ('water_hazard', 'lateral_water_hazard') or e['tags'].get('natural') == 'water') and P(e)]
+    fairways = [P(e, 5) for e in els if e['tags'].get('golf') == 'fairway' and P(e)]
+    wl = [e for e in els if e['tags'].get('waterway') in WATERWAYS and not e['tags'].get('tunnel') and not e['tags'].get('culvert') and 'geometry' in e]
+    waterlines = [densify(P(e)) for e in wl]; wl_types = [e['tags'].get('waterway') for e in wl]
+    lkh = sorted(holes, key=lambda h: int(h['tags']['ref']))
+    if [int(h['tags']['ref']) for h in lkh] != list(range(1, 19)):
+        sys.exit('Lake Kiowa inputs are present but OSM does not have holes 1-18: refusing to write course.json without them')
+    build_course('Kiowa', lkh, 'lk')
+
 # ---- elevation raster (USGS 3DEP) -> dem.bin (uint16 cm above 130 m, row 0 = north) ----
 from PIL import Image
 import numpy as np
@@ -225,6 +249,20 @@ if 'Hogan' in out['courses'] and (os.path.exists('dem_tcc.tif') or os.path.exist
     out['clubs']['tcc'] = {'name': 'Trophy Club Country Club', 'short': 'Trophy Club', 'place': 'Trophy Club, TX',
                            'addr': '500 Trophy Club Dr, Trophy Club, TX 76262', 'phone': '817-837-1900',
                            'courses': [c for c in ('Hogan', 'Whitworth') if c in out['courses']], 'dem': dict(TCC_DEM, file='dem_tcc.bin')}
+LK_DEM = {'n': 33.5935, 's': 33.5535, 'w': -97.0285, 'e': -97.0065, 'cols': 410, 'rows': 890, 'base': 190.0, 'scale': 0.01, 'units': 'm'}
+if 'Kiowa' in out['courses']:
+    if os.path.exists('dem_lk.tif'):  # fresh lidar; otherwise keep the committed dem_lk.bin
+        a = np.array(Image.open('dem_lk.tif'), dtype=np.float32)
+        b = np.array(Image.fromarray(a).resize((LK_DEM['cols'], LK_DEM['rows']), Image.BILINEAR), dtype=np.float32)
+        if 190 < float(b.min()) and float(b.max()) < 300:
+            np.clip(np.round((b - LK_DEM['base']) * 100), 0, 65535).astype('<u2').tofile('dem_lk.bin')
+            print('dem lk', b.min(), b.max(), file=sys.stderr)
+        else:
+            print('WARNING: dem_lk.tif looks wrong, keeping the committed dem_lk.bin', float(b.min()), float(b.max()), file=sys.stderr)
+    if not os.path.exists('dem_lk.bin'): sys.exit('Lake Kiowa course built but no usable elevation grid (dem_lk.tif / dem_lk.bin)')
+    out['clubs']['lk'] = {'name': 'Lake Kiowa Golf Course', 'short': 'Lake Kiowa', 'place': 'Lake Kiowa, TX',
+                          'addr': '903 Kiowa Dr W, Lake Kiowa, TX 76240', 'phone': '940-668-7394',
+                          'courses': ['Kiowa'], 'dem': dict(LK_DEM, file='dem_lk.bin')}
 for cn in list(out['courses']):
     if out['courses'][cn]['club'] not in out['clubs']: del out['courses'][cn]
 
@@ -258,7 +296,7 @@ try:
             if h.get('gz'): prev[(cn, h['n'])] = h['gz']
 except Exception: pass
 for cname, cdata in out['courses'].items():
-    set_origin(33.0, -97.19) if cdata['club'] == 'tcc' else set_origin(32.86, -97.06)  # grid cell size from the club's own latitude
+    set_origin(*{'tcc': (33.0, -97.19), 'lk': (33.573, -97.017)}.get(cdata['club'], (32.86, -97.06)))  # grid cell size from the club's own latitude
     for h in cdata['holes']:
         gz = green_grid(h['green'])
         if gz: h['gz'] = gz; ok += 1

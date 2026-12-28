@@ -69,3 +69,8 @@
 - Still open on the Watch: `step()` snaps back to the phone's hole after 60 s and drops the pin; shot send has no ack/dedupe and can double-log; no stale/no-fix indicator; `pausesLocationUpdatesAutomatically`; workout recovery; complication timeline is a single entry; wrist-down accuracy can show a 15 yd stale number on raise.
 
 - `[skip ci]` in a commit message also skips pull-request checks, not only push builds. The first commit on PR #4 carried it, so the new `Check` workflow did not start. Use it only when no check should run on that commit. GitHub matches the text anywhere in the message, so a commit that only mentions it is skipped too (that happened to the second commit on PR #4).
+### Lake Kiowa
+- Silver tee yardages on holes 3 and 16 disagree between TheGrint and Tee18; check the card at the course.
+- Address: Tee18 says 903 Kiowa Dr W, TheGrint says 100 Navajo Trl; lkpoa.org only lists the POA office. The app shows the Tee18 one.
+- The Members tee marker colour is unknown; the app draws it purple.
+- No cart-path-only or local-rule notes yet (lkpoa.org's golf page is a JS shell with no course details).

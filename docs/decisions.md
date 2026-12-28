@@ -27,4 +27,4 @@
 - 2026-11-09: both the 1 m green grids and the 5 m course grid come from USGS 3DEP; the Info text now says so instead of "1-meter lidar" for everything.
 - 2026-11-09: Trophy Club data stays. Pars, handicaps, yardages and ratings match TheGrint and the club card (270 values, 0 mismatches). Known geometric flaws are listed in known-issues.
 - 2026-11-09: the other session's Swift changes stay (nothing fails to compile by reading; several earlier findings are resolved or half-resolved). The removal of the keep-awake (screen can lock mid-round) is a battery decision Travis made; the web view may suspend while locked, which needs a device test.
-
+- 2026-12-27: Lake Kiowa scorecard follows TheGrint; Tee18 differs on Silver 3 (363 vs 307) and 16 (124 vs 224) and Black slope (132 vs 133). Lake Kiowa weather uses KGLE (nearest NWS station, ~11 mi) with wind from the Open-Meteo model at the course, same as Trophy Club.
