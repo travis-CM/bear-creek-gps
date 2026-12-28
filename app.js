@@ -334,6 +334,8 @@ function autoClub() { // no round going and you're standing at the other club: s
 }
 function posLabel() {
   if (manualMe) return '📍 Manual position (tap 📍 Use GPS to go back)';
+  if (NATIVE && gpsErr) return `⚠️ ${esc(gpsErr)}`; // Location switched off mid-round: say so, even while the last fix still counts
+  if (gps && Date.now() - gps.ts >= gpsMaxAge()) return `🛰 GPS stale (last fix ${Math.round((Date.now() - gps.ts) / 60e3)} min ago). Showing from the ${tee()} tee`;
   if (gps && onCourse(gps.p) && !onThisHole(viewHole, gps.p)) return `🛰 You're not on this hole — showing from the ${tee()} tee`;
   if (gps && onCourse(gps.p)) return `<span class="liveDot"></span><b style="color:var(--acc)">LIVE ${gps.src === 'watch' ? '⌚ WATCH' : NATIVE ? '📱 PHONE' : ''} GPS</b> ±${Math.round(gps.acc * YD)} yd · ${Math.max(0, Math.round((Date.now() - gps.ts) / 1000))}s ago` + (gps.acc > 25 ? ' <span class="warnTxt">(weak)</span>' : '');
   if (gps) { const k = clubNear(gps.p); if (k && k !== clubOf(course())) return `🛰 You're at ${esc(clubByKey(k).short)} — this ${S ? 'round' : 'setup'} is ${esc(club().short)} → showing from the ${tee()} tee`; }
@@ -386,6 +388,7 @@ function startGPS() {
   if (NATIVE) { postNative({type: 'ready'}); return; } // the iPhone app feeds GPS (phone or watch) through bcNative.loc
   if (!navigator.geolocation) { gpsErr = 'GPS not supported'; return; }
   navigator.geolocation.watchPosition(p => {
+    if (p.coords.accuracy > 50 && gps && gps.acc <= 50 && Date.now() - gps.ts < 20e3) return; // one coarse fix must not replace a good one from seconds ago
     gps = {p: [p.coords.latitude, p.coords.longitude], acc: p.coords.accuracy, ts: Date.now()}; gpsErr = '';
     autoClub(); trackHoleByGPS();
     liveUpdate();
@@ -414,6 +417,8 @@ function trackHoleByGPS() {
   if (!gpsCand || gpsCand.n !== n) { gpsCand = {n, ts: now, last: now}; return; }
   gpsCand.last = now;
   if (now - gpsCand.ts < 30e3) return; // dwell 30 s
+  if (S.noAdv && (n !== S.noAdv.n || now - S.noAdv.ts > 5 * 60e3)) S.noAdv = null;
+  if (S.noAdv) return; // "Still on N" was tapped: a phone parked by the next tee waits 5 min before moving the round again
   if (S.gpsHole !== n) {
     const prev = S.gpsHole;
     if (prev && S.holes[prev] && !S.holes[prev].gpsOut) S.holes[prev].gpsOut = gpsCand.ts;
@@ -589,6 +594,7 @@ function setHoleScore(n, k, fin) {
 }
 function goBackTo(n) { // advanced by mistake: undo what the advance wrote, so hole times and pace stay honest
   const nx = S.cur, ns = nx !== n ? S.holes[nx] : null;
+  if (nx !== n) S.noAdv = {n: nx, ts: Date.now()}; // see trackHoleByGPS
   if (ns && !ns.done && !counted(ns)) { delete ns.startTs; delete ns.gpsIn; } // the hole we jumped to never really started
   const st = hs(n); st.done = false; delete st.endTs; delete st.gpsOut; // still playing this one
   S.cur = n; viewHole = n; target = null; manualMe = null; tapMode = 'target'; S.gpsHole = n; gpsCand = null; pendingScore = null; S.pendingScore = null; save(); closeModal(); render(); fitHole(true);
@@ -834,7 +840,7 @@ function drawMap() {
 /* ---------------- hazards ---------------- */
 function layupInfo(from, n) {
   const h = H(n), pin = pinOf(n), D = yds(from, pin), L0 = pref.layup || 100, out = {};
-  if (h.par > 3 && D > L0 + 40) { const lp = along(backLine(h), L0 / YD); if (yds(from, lp) > 30) out.layup = {p: lp, leave: L0, d: yds(from, lp), pl: playsLike(from, lp).total}; } // nobody lays up on a par 3
+  if (h.par > 3 && D > L0 + 40) { const bl = backLine(h), lp0 = along(bl, L0 / YD), lp = along(bl, Math.max(0, 2 * L0 - yds(lp0, pin)) / YD); if (yds(from, lp) > 30) out.layup = {p: lp, leave: L0, d: yds(from, lp), pl: playsLike(from, lp).total}; } // nobody lays up on a par 3
   const l = h.line, v0 = xy(pin, from), Lv = Math.hypot(v0[0], v0[1]) || 1;
   for (let i = 1; i < l.length - 1; i++) {
     const b1 = bearing(l[i - 1], l[i]), b2 = bearing(l[i], l[i + 1]); let turn = ((b2 - b1 + 540) % 360) - 180;
@@ -918,7 +924,7 @@ function hazardsFrom(from, h) {
     const rp = hits.length ? fromXY([u[0] * reachM, u[1] * reachM], from) : nearestPt(from, P), cp = carryM == null ? null : fromXY([u[0] * carryM, u[1] * carryM], from);
     const rw = rp ? xy(rp, from) : [0, 0], side = u[0] * rw[1] - u[1] * rw[0];
     const lat = hits.length || Math.abs(side) < 8 ? 'center' : side > 0 ? 'left' : 'right';
-    res.push({name: (z.t === 'b' ? 'Bunker' : 'Water') + ' ' + (near ? (lat === 'center' ? 'front of green' : 'green ' + lat) : lat), reach, carry, reachPl: rp ? playsLike(from, rp).total : reach, carryPl: cp ? playsLike(from, cp).total : null, t: z.t});
+    res.push({name: (z.t === 'b' ? 'Bunker' : 'Water') + ' ' + (near ? (lat === 'center' ? (reachM > D ? 'behind green' : 'front of green') : 'green ' + lat) : lat), reach, carry, reachPl: rp ? playsLike(from, rp).total : reach, carryPl: cp ? playsLike(from, cp).total : null, t: z.t});
   });
   return res.sort((a, b) => a.reach - b.reach).slice(0, 8);
 }
@@ -981,8 +987,8 @@ function liveHtml(part) {
   if (part === 'top') {
     // the big card says plainly where its number is measured from: a live fix, a spot you tapped, or the tee because GPS is missing, stale or on another hole
     const noFix = !!(S && S.started && !gpsOn && !manualMe);
-    const lab = gpsOn ? '<span class="liveDot"></span>Live distance' : manualMe ? 'From your tapped spot' : 'From the tee · ' + (!gps ? 'no GPS' : Date.now() - gps.ts >= gpsMaxAge() ? 'GPS stale' : 'other hole');
-    const wxTxt = wx ? (wx.aged ? `weather ${wx.ageMin}m old` : 'wind ' + (pl.head > 2 ? 'into' : pl.head < -2 ? 'helping' : 'cross')) : (wxErr ? 'no weather · slope only' : 'weather loading');
+    const lab = gpsOn ? (gps.acc > 25 ? `<span class="warnTxt">Weak GPS ±${Math.round(gps.acc * YD)} yd</span>` : '<span class="liveDot"></span>Live distance') : manualMe ? 'From your tapped spot' : 'From the tee · ' + (!gps ? 'no GPS' : Date.now() - gps.ts >= gpsMaxAge() ? 'GPS stale' : 'other hole');
+    const wxTxt = wx ? (wx.aged ? `weather ${wx.ageMin}m old` : 'wind ' + (wx.current.wind_speed_10m < 2 ? 'calm' : pl.head > 2 ? 'into' : pl.head < -2 ? 'helping' : 'cross')) : (wxErr ? 'no weather · slope only' : 'weather loading');
     const z = hz[0], hzTxt = z ? ` · ${z.t === 'b' ? '🟨' : '🟦'} <b>${Math.round(z.reach)}</b>${z.carry != null ? '/' + Math.round(z.carry) : ''}` : '';
     const tgt = target ? `<div class="strip aim"><span>🎯 to target <b>${Math.round(yds(from, target))}</b> · then <b>${Math.round(yds(target, pin))}</b> to the pin</span><button class="sm" onclick="target=null;render()">✕</button></div>` : '';
     return (NATIVE ? `<div class="row" style="padding:6px 12px 0;gap:6px"><span class="small mut" style="flex:0 0 auto">GPS source</span><button class="sm ${gpsSrc === 'phone' ? 'on' : ''}" onclick="setGpsSource('phone')">📱 Phone</button><button class="sm ${gpsSrc === 'watch' ? 'on' : ''}" onclick="setGpsSource('watch')">⌚ Watch${watchPaired ? '' : ' (not linked)'}</button></div>` : '') + `  <div class="dist big ${noFix ? 'nogps' : ''}" style="margin-top:6px"><div class="mid"><div class="lab">${lab}${noFix ? '' : ' · ' + (st.pin ? 'pin' : 'middle')}</div><div class="num">${Math.round(mid)}</div><div class="small mut">yards</div></div>
@@ -998,7 +1004,7 @@ function liveHtml(part) {
       <button class="sm" style="flex:0" onclick="target=null;render()">✕</button></div><div class="chips">${plChips(a)}</div></div>`;
   }
   const c = wx && wx.current;
-  const wxHtml = c ? (() => { const rel = c.wind_direction_10m - bearing(from, pin) + 180; return `<span class="chip">🌡 <b>${Math.round(c.temperature_2m)}°</b></span><span class="chip">💨 <b>${Math.round(c.wind_speed_10m)}</b> mph ${compass(c.wind_direction_10m)} (gust ${Math.round(c.wind_gusts_10m)}) <span class="windArrow" style="transform:rotate(${rel}deg)">⬆</span> ${pl.head > 2 ? '<b>into</b>' : pl.head < -2 ? '<b>helping</b>' : 'cross'}</span><span class="chip">💧 ${c.relative_humidity_2m}%</span><span class="chip">${Math.round(c.surface_pressure)} hPa</span><span class="chip">🔄 ${wxAge()}</span>`; })() : `<span class="chip">${wxErr || 'loading weather…'}</span>`;
+  const wxHtml = c ? (() => { const rel = c.wind_direction_10m - bearing(from, pin) + 180; return `<span class="chip">🌡 <b>${Math.round(c.temperature_2m)}°</b></span><span class="chip">💨 <b>${Math.round(c.wind_speed_10m)}</b> mph ${compass(c.wind_direction_10m)} (gust ${Math.round(c.wind_gusts_10m)}) <span class="windArrow" style="transform:rotate(${rel}deg)">⬆</span> ${c.wind_speed_10m < 2 ? 'calm' : pl.head > 2 ? '<b>into</b>' : pl.head < -2 ? '<b>helping</b>' : 'cross'}</span><span class="chip">💧 ${c.relative_humidity_2m}%</span><span class="chip">${Math.round(c.surface_pressure)} hPa</span><span class="chip">🔄 ${wxAge()}</span>`; })() : `<span class="chip">${wxErr || 'loading weather…'}</span>`;
   return `  <div class="small mut" style="padding:4px 12px">${posLabel()}${tapMode !== 'target' ? ` — <b class="warnTxt">tap the map to place ${tapMode === 'pin' ? 'the pin' : 'yourself'}</b>` : ' — tap map to measure'}</div>
   <div class="dist"><div><div class="lab">Front</div><div class="num sm2">${Math.round(fb.f)}</div><div class="pl">plays ${Math.round(fb.f + (pl.total - pl.d))}</div></div>
     <div><div class="lab">Back</div><div class="num sm2">${Math.round(fb.b)}</div><div class="pl">plays ${Math.round(fb.b + (pl.total - pl.d))}</div></div></div>
