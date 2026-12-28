@@ -316,13 +316,13 @@ function plChips(r) {
 function onCourse(p) { return p && distM(p, greenC(H(1))) < 3000; }
 // how long a fix stays "where I am": the iPhone app only sends a new fix after moving ~3 m, so standing on a tee for minutes is normal there; the browser sends them continuously
 function gpsMaxAge() { return NATIVE ? 600e3 : 120e3; }
-function me() {
-  if (manualMe) return manualMe;
+function me(real) { // real: the GPS spot even while a tapped spot is set (the tapped spot belongs to the hole on screen)
+  if (manualMe && !real) return manualMe;
   if (gps && onCourse(gps.p) && Date.now() - gps.ts < gpsMaxAge()) return gps.p;
   return null;
 }
 function onThisHole(n, p) { const h = H(n); return p && (lineDist(p, h.line) < 110 || yds(p, greenC(h)) < h.yds[tee()] + 40); }
-function posFor(n) { const m = me(); return m && (manualMe || onThisHole(n, m)) ? m : teePos(H(n)); }
+function posFor(n, real) { const m = me(real); return m && ((manualMe && !real) || onThisHole(n, m)) ? m : teePos(H(n)); }
 function clubNear(p) { // which club's grounds are you at (within 3 km of a course's 1st green)?
   if (!p || !C || !C.clubs) return null;
   for (const k in C.clubs) for (const cn of coursesOfClub(k)) { const h = C.courses[cn].holes[0]; if (h && distM(p, greenC(h)) < 3000) return k; }
@@ -345,37 +345,42 @@ function posLabel() {
 }
 let lastRender = 0;
 const NATIVE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bcgps);
+const LS_FIX = 'bcgps_fix_v1'; // last fix in the iPhone app: after a page reload the phone may not send a new one until you move
 let gpsSrc = 'phone', watchPaired = false, lastNativeState = '';
 function postNative(o) { if (NATIVE) try { window.webkit.messageHandlers.bcgps.postMessage(o); } catch (e) {} }
 window.bcNative = {
-  loc(lat, lon, acc, src) {
+  loc(lat, lon, acc, src, age) { // age (ms, optional): how old the fix already is
     if (acc > 50 && gps && gps.acc <= 50 && Date.now() - gps.ts < 120e3) return; // the phone's coarse fallback must not replace a good recent (Watch) fix
-    gps = {p: [lat, lon], acc, ts: Date.now(), src}; gpsErr = ''; autoClub(); trackHoleByGPS(); liveUpdate();
+    gps = {p: [lat, lon], acc, ts: Date.now() - (age > 0 ? age : 0), src}; gpsErr = ''; try { localStorage.setItem(LS_FIX, JSON.stringify(gps)); } catch (e) {}
+    autoClub(); trackHoleByGPS(); liveUpdate();
   },
   setSource(s, paired) { gpsSrc = s; watchPaired = !!paired; liveUpdate(); },
   err(msg) { gpsErr = msg; liveUpdate(); },
   cmd(name, n) { // one-tap actions from the Watch (n = hole shown on the watch) and the lock screen
     if (!S || !S.started || S.ended) return;
-    const hole = n >= 1 && n <= 18 && S.order.includes(n) ? n : S.cur; // the Watch's hole only if it is part of this round
+    const hole = n >= 1 && n <= 18 && S.order.includes(n) ? n : nativeHole(); // the Watch names its hole; the lock-screen buttons mean the hole the lock screen shows
     if (name === 'shot') quickShot(hole);
-    else if (name === 'next') advanceFrom(S.cur);
+    else if (name === 'next') advanceFrom(nativeHole());
     else if (name === 'undo') { // last shot on that hole; or on the hole just left, when it has none and the advance was less than a minute ago (a tap right after auto-advance)
       const i = S.order.indexOf(hole), prev = i > 0 ? S.order[i - 1] : null, ps = prev ? S.holes[prev] : null;
       const st = hs(hole).shots.length || !ps || !(Date.now() - (ps.endTs || 0) < 60e3) ? hs(hole) : ps;
       if (st.shots.length) { dropShot(st, st.shots.length - 1); save(); render(); }
     }
+    lastLiveT = 0; try { pushNativeState(); } catch (e) {} // answer a lock-screen or Watch tap at once, also while the phone is locked
   }
 };
 function setGpsSource(s) { gpsSrc = s; postNative({type: 'source', value: s}); liveUpdate(); }
+// The hole the Watch and the lock screen show. Round on: the hole being played, not one browsed on the phone, unless GPS says you are standing on the browsed one.
+function nativeHole() { return S && S.started && !S.ended ? (S.gpsHole === viewHole ? viewHole : S.cur) : S ? viewHole : pref.start; }
 function pushNativeState() { // tell the iPhone app (and through it the Watch) which hole, pin and weather to use
   if (!NATIVE || !C) return;
-  const n = viewHole, p = pinOf(n), c = wx && wx.current;
-  const st = {type: 'state', course: course(), club: clubOf(course()), hole: n, tee: tee(), par: H(n).par, pin: [p[0], p[1]], pinSet: !!(S && S.holes[n] && S.holes[n].pin), shots: S && S.started && !S.ended && S.holes[S.cur] ? counted(S.holes[S.cur]) : -1, cur: S && S.started && !S.ended ? S.cur : 0};
+  const on = !!(S && S.started && !S.ended && !S.preview), n = nativeHole(), p = pinOf(n), c = wx && wx.current;
+  const st = {type: 'state', course: course(), club: clubOf(course()), hole: n, tee: tee(), par: H(n).par, pin: [p[0], p[1]], pinSet: !!(S && S.holes[n] && S.holes[n].pin), shots: on ? (S.holes[S.cur] ? counted(S.holes[S.cur]) : 0) : -1, cur: on ? S.cur : 0};
   if (c) st.wx = {t: c.temperature_2m, rh: c.relative_humidity_2m, p: c.surface_pressure, ws: c.wind_speed_10m, wd: c.wind_direction_10m, at: Math.round(wx.at / 1000)};
   const k = JSON.stringify(st); if (k !== lastNativeState) { lastNativeState = k; postNative(st); }
-  try { // yardages for the lock-screen Live Activity (only while a round is on)
-    if (!S || S.ended) return;
-    const h = H(n), from = posFor(n), pin = p, hits = rayHits(from, pin, h.green);
+  try { // yardages for the lock-screen Live Activity: only for a round being played, never for a preview
+    if (!on) return;
+    const h = H(n), from = posFor(n, n !== viewHole), pin = p, hits = rayHits(from, pin, h.green);
     const f = inside(from, h.green) ? 0 : hits.length >= 2 ? hits[0] * YD : polyNear(from, h.green) * YD;
     const b = inside(from, h.green) ? polyFar(from, h.green) * YD : hits.length >= 2 ? hits[hits.length - 1] * YD : polyFar(from, h.green) * YD;
     const pl = playsLike(from, pin), ex = pl.total - pl.d;
@@ -499,7 +504,7 @@ function shotType(n, idx) {
 }
 function dropOverride(st) { if (!(st.done && st.manual)) { st.manual = false; st.adj = null; } } // a score entered for a finished hole stays until the score itself is changed
 function logShot(n, player, type, gimmick, noPos) {
-  const st = hs(n), pos = noPos ? null : me(); if (!gimmick || gimmick.counts) dropOverride(st); // logged strokes take over from any ± override
+  const st = hs(n), pos = noPos ? null : me(n !== viewHole); if (!gimmick || gimmick.counts) dropOverride(st); // logged strokes take over from any ± override
   const s = {p: player, ts: Date.now(), pos: pos || null, t: type || null};
   if (gimmick) s.g = gimmick;
   if (!s.t && !gimmick) s.t = shotType(n, st.shots.length);
@@ -939,6 +944,7 @@ function render() {
   renderHeader(); renderBanner();
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
   if (tab === 'hole') renderHole(); else { killMap(); if (tab === 'card') renderCard(); else if (tab === 'pins') renderPins(); else renderInfo(); }
+  try { pushNativeState(); } catch (e) {} // every change reaches the Watch and lock screen at once: pins, finish, course picked in setup
 }
 function renderHeader() {
   $('#hdrSub').innerHTML = S && S.name ? `<b style="color:var(--fg)">${esc(S.name)}</b><br>${course()} · ${tee()}` : `${course()} · ${tee()} tees${S ? ' · ' + (S.mode === 'scramble' ? 'Scramble' : 'Solo') : ''}`;
@@ -1019,13 +1025,14 @@ function liveHtml(part) {
 }
 let lastLiveHtml = '', lastTopHtml = '';
 function liveUpdate() { // called on every GPS fix: refresh numbers + map overlays, keep the rest of the screen untouched
-  if (document.hidden) { if (S && NATIVE) pushNativeState(); return; } // screen locked / app backgrounded: skip all drawing, just feed the lock screen + Watch
+  try { pushNativeState(); } catch (e) {} // also with no round and on the other tabs
+  if (document.hidden) return; // screen locked / app backgrounded: skip all drawing, just feed the lock screen + Watch
   if (tab !== 'hole' || !S || !$('#live')) return;
   // only rewrite what changed: replacing the DOM under a finger swallows the tap (GPS source buttons, target ✕)
   const a = liveHtml(), b = liveHtml('top');
   if (a !== lastLiveHtml) { lastLiveHtml = a; $('#live').innerHTML = a; }
   if (b !== lastTopHtml) { lastTopHtml = b; $('#liveTop').innerHTML = b; }
-  renderBanner(); pushNativeState();
+  renderBanner();
   // the map only redraws when you've moved ~3 yd (or every 15 s): saves battery over a round
   const p = posFor(viewHole), now = Date.now();
   if (!lastDraw.p || lastDraw.h !== viewHole || yds(p, lastDraw.p) > 3 || now - lastDraw.t > 15000) { drawMap(); lastDraw = {t: now, p, h: viewHole}; }
@@ -1352,7 +1359,8 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab =
   if (S) { fixTee(S); viewHole = S.cur; if (S.started && !S.ended) requestWake(); if (S.pendingScore && !hs(S.pendingScore).done) pendingScore = S.pendingScore; }
   try { const w = load('bcgps_wx_v1'); if (w) { wxModel = w.wxModel; wxObs = w.wxObs; wxTs = w.wxTs || 0; combineWx(); } } catch (e) { wx = wxModel = wxObs = null; } // last weather survives a reload; the age rules in combineWx still apply
   loadDEM(); // the club of the round (or of the saved pref)
-  startGPS();
+  if (NATIVE && !gps) { const g = load(LS_FIX); if (g && Array.isArray(g.p) && g.ts <= Date.now() && Date.now() - g.ts < 120e3) gps = g; }
+  startGPS(); if (!S) endLive(); // no round: clear a card a killed app left on the lock screen
   try { render(); } catch (e) { // a broken saved round must not brick the app; it stays in Saved rounds
     console.error(e); S = null; try { localStorage.removeItem(LS_KEY); } catch (e2) {} tab = 'hole'; bootErr = "Couldn't open your round — resume it from Saved rounds below."; try { render(); } catch (e3) {}
   }
