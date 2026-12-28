@@ -8,8 +8,9 @@ def icon(path):
 for p in ['ios/iOS/Assets.xcassets/AppIcon.appiconset/icon.png', 'ios/Watch/Assets.xcassets/AppIcon.appiconset/icon.png']:
     icon(p)
 c = json.load(open('course.json'))
+# lake shapes stay off the Watch: its reach/carry uses the farthest corner, which is wrong for a shoreline (known-issues, Lake Kiowa)
 def cen(poly): return [round(sum(p[0] for p in poly) / len(poly), 6), round(sum(p[1] for p in poly) / len(poly), 6)]
-out = {k: [{'n': h['n'], 'par': h['par'], 'g': cen(h['green']), 'gp': [[round(q[0], 6), round(q[1], 6)] for q in h['green']], 'hz': [{'t': z['t'], 'p': [[round(q[0], 6), round(q[1], 6)] for q in z['p']]} for z in h['hz']]} for h in v['holes']] for k, v in c['courses'].items()}
+out = {k: [{'n': h['n'], 'par': h['par'], 'g': cen(h['green']), 'gp': [[round(q[0], 6), round(q[1], 6)] for q in h['green']], 'hz': [{'t': z['t'], 'p': [[round(q[0], 6), round(q[1], 6)] for q in z['p']]} for z in h['hz'] if not z.get('lake')]} for h in v['holes']] for k, v in c['courses'].items()}
 out['dem'] = c['dem']   # Bear Creek grid, kept for older watch builds
 # Clubs: which courses belong to which club, and each club's elevation grid.
 # No `clubs` block in course.json means everything is Bear Creek.

@@ -90,7 +90,7 @@ SC = {
  'Kiowa': {'hcp': [11, 1, 13, 5, 17, 3, 9, 15, 7, 6, 10, 8, 14, 2, 16, 4, 18, 12],
           'par': [4, 4, 4, 4, 3, 5, 4, 3, 4, 4, 5, 4, 3, 5, 4, 4, 3, 5],
           'tees': {"Black": [380, 406, 390, 353, 188, 586, 393, 180, 323, 381, 548, 452, 148, 522, 351, 426, 180, 472], "Green": [360, 382, 379, 329, 170, 562, 365, 160, 282, 365, 527, 434, 130, 501, 342, 388, 160, 449], "Members": [360, 322, 312, 310, 170, 426, 320, 160, 272, 285, 482, 412, 130, 354, 342, 358, 160, 437], "Silver": [340, 322, 307, 214, 158, 426, 320, 135, 262, 285, 400, 412, 96, 354, 287, 224, 130, 437], "Yellow": [227, 220, 239, 195, 110, 263, 202, 71, 130, 209, 255, 250, 96, 240, 216, 57, 92, 260]},
-          'rating': {"Black": "72.7 / 133", "Green": "70.8 / 127", "Members": "67.7 / 119", "Silver": "65.0 / 111", "Yellow": "59.8 / 95"},
+          'rating': {"Black": "72.7 / 132", "Green": "71.1 / 125", "Members": "68.3 / 114", "Silver": "65.5 / 110", "Yellow": "59.1 / 95"},
           'notes': {},
           'blurb': "Private lakeside course in the Lake Kiowa community. Par 72, 6,679 yd from the Black; par 5s are 6, 11, 14 and 18."},
 }
@@ -212,6 +212,7 @@ if os.path.exists('lk_osm.json'):
     try: els = els + json.load(open('lk_water.json')).get('elements', [])
     except Exception: print('no Lake Kiowa waterways', file=sys.stderr)
     els = with_fairways(els, 'lk_fairways.json')
+    els = [e for e in els if e['id'] not in (1530736626, 1531713176)]  # practice-green bunker by the 1st tee; a 'pond' behind 12 tee that is trees on the imagery
     set_origin(33.573, -97.017)
     holes = [e for e in els if e['tags'].get('golf') == 'hole']
     greens = [P(e) for e in els if e['tags'].get('golf') == 'green' and P(e)]
@@ -228,7 +229,7 @@ if os.path.exists('lk_osm.json'):
     # The lake itself is an OSM relation (3 shoreline ways, 2 islands). lk_lake.json holds the part within 110 m of each hole it touches, islands cut out.
     lake = json.load(open('lk_lake.json'))['Kiowa']
     for h in out['courses']['Kiowa']['holes']:
-        for ring in lake.get(str(h['n']), []): h['hz'].append({'t': 'w', 'p': ring})
+        for ring in lake.get(str(h['n']), []): h['hz'].append({'t': 'w', 'p': ring, 'lake': 1})  # lake: measured along the hole, and left off the Watch (its carry maths is older)
 
 # USGS exportImage widens the requested box until its pixels are square in degrees, so a tile covers more ground than was asked for.
 # Bounds below are what the tile really covers (checked against USGS point elevations), not the bbox in osm.yml.
