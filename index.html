@@ -142,7 +142,7 @@ details[open]>summary .ic{transform:rotate(180deg)}
 #mapWrap{position:relative;z-index:0;isolation:isolate}
 #map{height:max(200px,calc(100vh - 430px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));background:#1b2118}
 @supports (height:1cqh){main{container-type:size}#map{height:max(150px,calc(100cqh - var(--used,calc(228px + 23.2vw))))}main:has(.browse){--used:calc(277px + 23.2vw)}@container (max-height:530px){#mapWrap .rail{top:6px;bottom:auto}}} /* what the hole bar, numbers and dock leave free */
-.rail{position:absolute;z-index:1000;bottom:22px;display:flex;flex-direction:column;background:#000000d1;border-radius:10px;overflow:hidden}
+.rail{position:absolute;z-index:1000;bottom:38px;display:flex;flex-direction:column;background:#000000d1;border-radius:10px;overflow:hidden}
 .rail.l{left:8px}.rail.r{right:8px}
 .rail button{flex-direction:column;gap:1px;width:50px;min-width:0;min-height:44px;padding:3px 0;background:none;box-shadow:none;border-radius:0;font-size:12px;line-height:14px;letter-spacing:-.01em;font-weight:600}
 .rail .ic{width:20px;height:20px}
