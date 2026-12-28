@@ -19,7 +19,7 @@ private struct Caption: View {
     let text: String
     var size: CGFloat = 13
     var body: some View {
-        Text(text).font(.system(size: size, weight: .bold)).foregroundStyle(labelGray).lineLimit(1)
+        Text(text).font(.system(size: size, weight: .bold)).foregroundStyle(labelGray).lineLimit(1).minimumScaleFactor(0.75)
     }
 }
 
