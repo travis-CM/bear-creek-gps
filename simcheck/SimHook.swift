@@ -17,6 +17,10 @@ enum SimHook {
     static func opt(_ v: Any?) -> String { v.map { "\($0)" } ?? "?" }
     static func send(_ m: WatchModel, _ d: [String: Any]) { m.session(WCSession.default, didReceiveApplicationContext: d) }
     static func run(_ m: WatchModel) {
+        if env["SIM_CHECK"] == "1" {   // same run-loop turn as start(): no fix can have arrived yet
+            let w = opt(get(m, "wxTime")), l = opt(get(m, "last"))
+            say("CHECK \(w == "nil" && l == "nil" ? "PASS" : "FAIL") A6-6 no weather request before a fix: wxTime \(w) last \(l)")
+        }
         if env["SIM_CHECK"] == "1" { Task { @MainActor in await checks(m); exit(0) }; return }
         guard let s = env["SIM_STATE"], let d = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any] else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { send(m, d) }
@@ -29,7 +33,6 @@ enum SimHook {
     @MainActor static func checks(_ m: WatchModel) async {
         func t(_ n: String, _ ok: Bool, _ d: String = "") { say("CHECK \(ok ? "PASS" : "FAIL") \(n) \(d)") }
         func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
-        t("A6-6 no weather request before a fix", opt(get(m, "wxTime")) == "nil", opt(get(m, "wxTime")))
         guard let lm = get(m, "lm") as? CLLocationManager else { t("reach lm", false); return }
         lm.stopUpdatingLocation(); lm.delegate = nil
         let mgr = CLLocationManager()

@@ -53,7 +53,7 @@ jobs:
         run: |
           case "${{ matrix.part }}" in
             watch-small) bash simcheck/watch.sh small com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-3-40mm /tmp/old/BearCreekGPSWatch.app ;;
-            watch-large) bash simcheck/watch.sh large com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm ;;
+            watch-large) bash simcheck/watch.sh large com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm; bash simcheck/watch.sh mid com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-42mm ;;
             phone) bash simcheck/phone.sh
               xcodebuild test-without-building -project ios/BearCreekGPS.xcodeproj -scheme SimUI -derivedDataPath dd -destination "id=$(cat /tmp/phone.udid)" > /tmp/simshots/uitest.log 2>&1 || true; tail -40 /tmp/simshots/uitest.log ;;
           esac
