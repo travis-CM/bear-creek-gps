@@ -517,12 +517,15 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
                 UserDefaults.standard.set(h, forKey: "hole")
             }
         }
-        curHole = (ctx["cur"] as? NSNumber)?.intValue ?? 0
         if let w = ctx["wx"] as? [String: Any] {
             for (k, v) in w { if let n = v as? NSNumber { wx[k] = n.doubleValue } }
             wxTime = Date()
         }
-        shotCount = (ctx["shots"] as? NSNumber)?.intValue ?? -1
+        // a relaunched phone app first sends only its GPS setting: that is not "round over"
+        if let s = ctx["shots"] as? NSNumber {
+            shotCount = s.intValue
+            curHole = (ctx["cur"] as? NSNumber)?.intValue ?? 0
+        }
         stream = (ctx["streamGPS"] as? NSNumber)?.boolValue ?? false
         updateLabel()
         recompute()
