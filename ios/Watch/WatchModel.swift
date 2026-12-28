@@ -281,7 +281,9 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let l = locations.last, l.horizontalAccuracy >= 0 else { return }
+        // same limits as the phone app: no coarse or cached fixes
+        guard let l = locations.last, l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100,
+              abs(l.timestamp.timeIntervalSinceNow) < 15 else { return }
         last = l
         // power: walking/riding between shots needs fewer fixes; standing at the ball gets full accuracy and every fix
         let sp = l.speed >= 0 ? l.speed : 0
