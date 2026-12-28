@@ -1,0 +1,19 @@
+name: Compile check (branch only, no upload)
+on:
+  push:
+    branches: [swarm-compile]
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install xcodegen
+          python3 -m pip install --break-system-packages pillow || python3 -m pip install pillow
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+          python3 ios/make_assets.py && cd ios && xcodegen generate && cd ..
+          set +e
+          xcodebuild -project ios/BearCreekGPS.xcodeproj -scheme BearCreekGPS -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build > build.log 2>&1; rc=$?
+          grep -E "error:|warning: .*swift|\.swift:.*warning|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -80
+          exit $rc
