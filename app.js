@@ -7,6 +7,7 @@ const TEES = ['Black', 'Blue', 'Silver', 'Red']; // fallback only: courses carry
 const TEE_COL = {Black: '#111', Blue: '#2f6bff', Silver: '#c8c8c8', Red: '#e33', Copper: '#b87333', White: '#f2f2f2', Gold: '#d4af37', Junior: '#6fbf73', Green: '#2e9e4f', Members: '#7a5cff', Yellow: '#f2d22e'};
 const BC_CLUB = {name: 'Bear Creek Golf Club', short: 'Bear Creek', place: 'DFW Airport, TX', addr: '3500 Bear Creek Ct, DFW Airport, TX', phone: '972-456-3200', courses: ['West', 'East']}; // fallback if course.json has no clubs
 const CLUB_LINKS = {bc: {site: 'https://arcisgolf.com/clubs/bear-creek-golf-club/golf-course', tee: 'https://bearcreektxpp.ezlinksgolf.com/index.html#/preSearch'}}; // club web links (only where known)
+const CARD_SRC = {bc: "Scorecard: GolfPass · Rating/slope: 18Birdies (men's; W = women's)", tcc: 'Scorecard and ratings: TheGrint and the club card', lk: 'Scorecard and rating/slope: TheGrint'}; // where each club's card comes from
 const PACE_MIN = {3: 12, 4: 14, 5: 17}; // target minutes per hole (~4h12m)
 
 let C = null;            // course data
@@ -46,7 +47,7 @@ function save() { // called after every change (incl. each keystroke in name fie
   } catch (e) { saveErr = true; }
 }
 function defaultName() { const d = new Date(); return `${pref.mode === 'scramble' ? 'Scramble' : 'Round'} · ${pref.course} · ${d.toLocaleDateString([], {month: 'short', day: 'numeric'})}`; }
-function resumeRound(id) { const r = rounds()[id]; if (!r) return; S = r; fixTee(S); loadDEM(); viewHole = S.cur; tab = S.ended ? 'card' : 'hole'; save(); requestWake(); render(); fitHole(true); loadWx(true); }
+function resumeRound(id) { const r = rounds()[id]; if (!r) return; S = r; fixTee(S); loadDEM(); viewHole = S.cur; target = null; manualMe = null; tapMode = 'target'; pendingScore = null; gpsCand = null; tab = S.ended ? 'card' : 'hole'; save(); requestWake(); render(); fitHole(true); loadWx(true); }
 function deleteRound(id) { const r = rawRounds(); if (!r[id] || !confirm(`Delete "${r[id].name}" permanently?`)) return; delete r[id]; try { localStorage.setItem(LS_ROUNDS, JSON.stringify(r)); } catch (e) {} if (S && S.id === id) { S = null; endLive(); } render(); }
 function reopenRound() { if (!S || !S.ended) return; S.ended = null; tab = 'hole'; viewHole = S.cur; save(); requestWake(); render(); fitHole(true); } // finished too early (mis-tap, scored 18 before playing it)
 function relOf(st, par) { // ± vs par for one hole; the single rule used by the hole screen, scorecard, totals, stats and the saved-round list
@@ -332,7 +333,7 @@ function autoClub() { // no round going and you're standing at the other club: s
   if (k) { autoClubDone = true; if (k !== clubOf(pref.course)) pickClub(k); }
 }
 function posLabel() {
-  if (manualMe) return '📍 Manual position (tap 📍 Me again → GPS)';
+  if (manualMe) return '📍 Manual position (tap 📍 Use GPS to go back)';
   if (gps && onCourse(gps.p) && !onThisHole(viewHole, gps.p)) return `🛰 You're not on this hole — showing from the ${tee()} tee`;
   if (gps && onCourse(gps.p)) return `<span class="liveDot"></span><b style="color:var(--acc)">LIVE ${gps.src === 'watch' ? '⌚ WATCH' : NATIVE ? '📱 PHONE' : ''} GPS</b> ±${Math.round(gps.acc * YD)} yd · ${Math.max(0, Math.round((Date.now() - gps.ts) / 1000))}s ago` + (gps.acc > 25 ? ' <span class="warnTxt">(weak)</span>' : '');
   if (gps) { const k = clubNear(gps.p); if (k && k !== clubOf(course())) return `🛰 You're at ${esc(clubByKey(k).short)} — this ${S ? 'round' : 'setup'} is ${esc(club().short)} → showing from the ${tee()} tee`; }
@@ -590,7 +591,7 @@ function goBackTo(n) { // advanced by mistake: undo what the advance wrote, so h
   const nx = S.cur, ns = nx !== n ? S.holes[nx] : null;
   if (ns && !ns.done && !counted(ns)) { delete ns.startTs; delete ns.gpsIn; } // the hole we jumped to never really started
   const st = hs(n); st.done = false; delete st.endTs; delete st.gpsOut; // still playing this one
-  S.cur = n; viewHole = n; target = null; S.gpsHole = n; gpsCand = null; pendingScore = null; S.pendingScore = null; save(); closeModal(); render(); fitHole(true);
+  S.cur = n; viewHole = n; target = null; manualMe = null; tapMode = 'target'; S.gpsHole = n; gpsCand = null; pendingScore = null; S.pendingScore = null; save(); closeModal(); render(); fitHole(true);
 }
 function quickShot(n) { // one-tap stroke from the Watch or lock screen; a hole outside this round, or one already finished and not current, is ignored
   if (!S || !S.started || S.ended || S.preview) return;
@@ -723,19 +724,20 @@ function courseTiles() {
   for (let z = 15; z <= 19; z++) { const t1 = tileXY(b, c, z), t2 = tileXY(a, d, z); for (let x = t1[0]; x <= t2[0]; x++) for (let y = t1[1]; y <= t2[1]; y++) out.push(TILE_URL.replace('{z}', z).replace('{y}', y).replace('{x}', x)); }
   return out;
 }
-let offBusy = false;
+let offBusy = false, offMsg = '', offClub = ''; // the download's own status line: it survives leaving the Info tab, and belongs to the club it was started for
+function offSay(t) { offMsg = t; const el = $('#offStat'); if (el && offClub === clubOf(course())) el.textContent = t; }
 async function downloadOffline() {
-  if (offBusy) return;
+  if (offBusy) { alert('Maps are already saving. ' + clubByKey(offClub).short + ': ' + offMsg); return; }
   const list = courseTiles();
   if (!confirm('Save the satellite map of ' + club().name + ' on this phone (about ' + Math.round(list.length * 0.022) + ' MB, ' + list.length + ' tiles)? Best on Wi-Fi.')) return;
-  offBusy = true; const st = $('#offStat'); let done = 0, fail = 0;
+  offBusy = true; offClub = clubOf(course()); let done = 0, fail = 0; offSay('Saving… 0%');
   try {
     const c = await caches.open('bcgps-tiles'); let i = 0;
-    const worker = async () => { while (i < list.length) { const u = list[i++]; try { if (!(await c.match(u))) { const r = await fetch(u); if (!r.ok) throw new Error('bad'); await c.put(u, r); } } catch (e) { fail++; } done++; if (st && done % 10 === 0) st.textContent = 'Saving… ' + Math.round(done / list.length * 100) + '%'; } };
+    const worker = async () => { while (i < list.length) { const u = list[i++]; try { if (!(await c.match(u))) { const r = await fetch(u); if (!r.ok) throw new Error('bad'); await c.put(u, r); } } catch (e) { fail++; } done++; if (done % 10 === 0) offSay('Saving… ' + Math.round(done / list.length * 100) + '%'); } };
     await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
-    if (!fail) { try { localStorage.setItem(offKey(clubOf(course())), String(Date.now())); } catch (e) {} }
-    if (st) st.textContent = fail ? 'Saved with ' + fail + ' missing tiles — try again on better signal.' : '✅ Saved for offline use.';
-  } catch (e) { if (st) st.textContent = 'Could not save maps on this device.'; }
+    if (!fail) { try { localStorage.setItem(offKey(offClub), String(Date.now())); } catch (e) {} }
+    offSay(fail ? 'Saved with ' + fail + ' missing tiles — try again on better signal.' : '✅ Saved for offline use.');
+  } catch (e) { offSay('Could not save maps on this device.'); }
   offBusy = false;
 }
 function offKey(k) { return k === 'bc' ? 'bc_offline' : 'bc_offline_' + k; } // Bear Creek keeps its old key
@@ -768,7 +770,8 @@ function fitRotated(pts, b) {
   map.setView(ctr, z, {animate: false});
 }
 function fitHole(force) {
-  if (!map || flying) return;
+  if (!map) return;
+  if (flying) { if (mapHole === viewHole) return; clearTimeout(flying); flying = null; } // the hole changed mid-flyover: drop the flight, show the new hole
   const h = H(viewHole), pts = h.line.concat(h.green).concat([teePos(h)]);
   const m = me(); if (m && lineDist(m, h.line) < 250) pts.push(m);
   if (force || mapHole !== viewHole) {
@@ -1137,16 +1140,16 @@ function startRound() {
   S = {id: 'r' + Date.now(), name: (pref.roundName || '').trim() || defaultName(), course: pref.course, tee: validTee(pref.course, pref.tee), mode: pref.mode, players, order, started: Date.now(), cur: order[0], holes: {}};
   pinsFromPreview(); prevPins = null;
   pref.roundName = ''; savePref();
-  manualMe = null; gpsCand = null; pendingScore = null; target = null;
+  manualMe = null; tapMode = 'target'; gpsCand = null; pendingScore = null; target = null;
   hs(order[0]).startTs = S.started; viewHole = order[0]; tab = 'hole'; save(); requestWake(); render(); loadWx(true);
 }
 let prevPins = null; // pins set in preview wait here for Start round (same course, same day)
-function endPreview() { const pins = {}; Object.keys(S.holes).forEach(n => { if (S.holes[n].pin) pins[n] = S.holes[n].pin; }); prevPins = {course: S.course, ts: Date.now(), pins}; S = null; render(); }
+function endPreview() { const pins = {}; Object.keys(S.holes).forEach(n => { if (S.holes[n].pin) pins[n] = S.holes[n].pin; }); prevPins = {course: S.course, ts: Date.now(), pins}; S = null; target = null; manualMe = null; tapMode = 'target'; render(); }
 function pinsFromPreview() { if (prevPins && prevPins.course === S.course && Date.now() - prevPins.ts < 12 * 3600e3) Object.keys(prevPins.pins).forEach(n => { hs(+n).pin = prevPins.pins[n]; }); }
 function previewCourse() {
   S = {course: pref.course, tee: validTee(pref.course, pref.tee), mode: pref.mode, players: pref.mode === 'scramble' ? pref.players : ['Me'], order: [...Array(18)].map((_, i) => i + 1), started: null, cur: 1, holes: {}, preview: true};
   pinsFromPreview();
-  viewHole = 1; render();
+  viewHole = 1; target = null; manualMe = null; tapMode = 'target'; render();
 }
 function endRound() { askFinish(); }
 function leaveRound() { S = null; target = null; manualMe = null; tapMode = 'target'; gpsCand = null; pendingScore = null; try { localStorage.removeItem(LS_KEY); } catch (e) {} tab = 'hole'; render(); }
@@ -1238,7 +1241,7 @@ function showPhoto() { let p = null; try { p = localStorage.getItem(photoKey());
 function removePhoto() { if (!confirm('Remove the pin sheet photo?')) return; try { localStorage.removeItem(photoKey()); localStorage.removeItem(photoKey() + '_ts'); } catch (e) {} render(); }
 function renderPins() {
   let photo = null, photoTs = 0; try { photo = localStorage.getItem(photoKey()); photoTs = +localStorage.getItem(photoKey() + '_ts') || 0; } catch (e) {}
-  const rows = S ? S.order.map(n => { const st = hs(n), h = H(n), g = greenAxis(h); return `<tr><td><b>${n}</b></td><td>${st.pin ? '✅' : '<span class="mut">mid</span>'}</td><td>${['F', 'M', 'B'].map((k, i) => `<button class="sm" onclick="quickPin(${n},${[0.25, 0.5, 0.75][i]})">${k}</button>`).join(' ')}</td><td class="small mut">${Math.round(g.depthYds)}y deep</td><td><button class="sm" onclick="tab='hole';tapMode='pin';goHole(${n},false)">tap</button> ${st.pin ? `<button class="sm" onclick="hs(${n}).pin=null;save();render()">✕</button>` : ''}</td></tr>`; }).join('') : '';
+  const rows = S ? S.order.map(n => { const st = hs(n), h = H(n), g = greenAxis(h); return `<tr><td><b>${n}</b></td><td>${st.pin ? '✅' : '<span class="mut">mid</span>'}</td><td>${['F', 'M', 'B'].map((k, i) => `<button class="sm" onclick="quickPin(${n},${[0.25, 0.5, 0.75][i]})">${k}</button>`).join(' ')}</td><td class="small mut">${Math.round(g.depthYds)}y deep</td><td><button class="sm" onclick="tab='hole';goHole(${n},false);tapMode='pin';render()">tap</button> ${st.pin ? `<button class="sm" onclick="hs(${n}).pin=null;save();render()">✕</button>` : ''}</td></tr>`; }).join('') : '';
   $('#main').innerHTML = `<div class="card"><b>📷 Pin sheet</b><div class="small mut">Snap the pin sheet the starter hands out. It stays on this phone so you can check it on every hole.</div>
     <button class="pri" style="width:100%;margin-top:8px" onclick="$('#photoIn').click()">${photo ? 'Retake photo' : 'Take photo of pin sheet'}</button>
     ${photo ? `<img id="photo" src="${photo}" style="margin-top:8px" onclick="showPhoto()"><div class="small mut">${photoTs ? '📅 Taken ' + new Date(photoTs).toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ' + fmtClock(photoTs) + ' · ' : ''}Tap the photo to view it full-size.</div><button class="sm" style="margin-top:6px" onclick="removePhoto()">🗑 Remove photo</button>` : ''}</div>
@@ -1251,9 +1254,10 @@ function renderPins() {
 function quickPin(n, f) { const h = H(n), g = greenAxis(h); hs(n).pin = pinFromDepth(h, g.depthYds * f, 0); save(); render(); }
 function applyPinText() {
   const lines = $('#pinTxt').value.split(/\n|;/); let ok = 0, bad = [];
-  lines.forEach(l => { const m = l.trim().match(/^#?(\d{1,2})\s*[:.\-)]?\s*(\d{1,2})\s*(?:y|yd|yds|paces)?\s*(?:([LRC])\s*(\d{1,2})?)?/i); if (!m) { if (l.trim()) bad.push(l.trim()); return; }
+  lines.forEach(l => { const m = l.trim().match(/^#?(\d{1,2})(?:\s*[:.\-)]\s*|\s+)(\d{1,2})\s*(?:yds?|y|paces)?[\s,]*(?:([LRC])\s*(\d{1,2})?)?$/i); if (!m) { if (l.trim()) bad.push(l.trim()); return; }
     const n = +m[1]; if (n < 1 || n > 18) { bad.push(l.trim()); return; }
     const side = (m[3] || 'C').toUpperCase(), off = m[4] ? +m[4] : 0;
+    if (+m[2] > greenAxis(H(n)).depthYds + 5 || off > 30) { bad.push(l.trim() + ' (off the green)'); return; }
     hs(n).pin = pinFromDepth(H(n), +m[2], side === 'L' ? -off : side === 'R' ? off : 0); ok++; });
   window._pinTxt = $('#pinTxt').value; save(); render(); $('#pinMsg').textContent = `Set ${ok} pin(s).` + (bad.length ? ' Could not read: ' + bad.join(' | ') : '');
 }
@@ -1287,9 +1291,9 @@ function renderInfo() {
     These are standard rules of thumb (like a slope rangefinder plus weather), not a launch monitor. Trust your eyes on gusty days.</div>
   ${infoCard}
   <div class="card"><b>Auto-advance holes</b> <span class="small mut">When you walk to the next tee, move to that hole and ask for the score of the one you just finished.</span><div class="row" style="margin-top:6px"><button class="${pref.autoAdv !== false ? 'on' : ''}" onclick="pref.autoAdv=pref.autoAdv===false;savePref();render()">${pref.autoAdv !== false ? '✅ On' : 'Off'}</button></div></div>
-  <div class="card"><b>Offline maps</b> <span class="small mut">Save the satellite map on this phone so holes load instantly and work with no signal.</span><div class="row" style="margin-top:6px"><button class="sm" onclick="downloadOffline()">⬇️ Save maps offline</button><span class="small mut" id="offStat">${offlineStatus()}</span></div></div>
+  <div class="card"><b>Offline maps</b> <span class="small mut">Save the satellite map on this phone so holes load instantly and work with no signal.</span><div class="row" style="margin-top:6px"><button class="sm" onclick="downloadOffline()">⬇️ Save maps offline</button><span class="small mut" id="offStat">${offMsg && offClub === ck ? offMsg : offlineStatus()}</span></div></div>
   <div class="card"><b>Favorite layup distance</b><div class="small mut">Used for the "lay up to leave ___" number.</div><div class="row" style="margin-top:6px">${[60, 80, 100, 120, 140].map(v => `<button class="${(pref.layup || 100) === v ? 'on' : ''}" onclick="pref.layup=${v};savePref();render()">${v}</button>`).join('')}</div></div>
-  <div class="card small mut">Map: Esri World Imagery · Hole/green/bunker shapes © OpenStreetMap contributors · Elevation: USGS 3DEP lidar (5 m grid) · Weather: Open-Meteo · Scorecard: GolfPass · Rating/slope: 18Birdies (men's; W = women's). Hole shapes are community-mapped; if a green looks off, drop the pin by tapping it.</div>`;
+  <div class="card small mut">Map: Esri World Imagery · Hole/green/bunker shapes © OpenStreetMap contributors · Elevation: USGS 3DEP lidar (5 m grid) · Weather: Open-Meteo · ${CARD_SRC[ck] || CARD_SRC.bc}. Hole shapes are community-mapped; if a green looks off, drop the pin by tapping it.</div>`;
 }
 
 /* ---------------- wake lock ---------------- */
@@ -1314,7 +1318,7 @@ async function forceUpdate() {
 }
 
 /* ---------------- boot ---------------- */
-document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; tapMode = 'target'; render(); });
 (async function boot() {
   $('#main').innerHTML = '<div class="card">Loading course…</div>';
   try { C = await (await cachedFetch('course.json', 4000)).json(); closeRings(); } catch (e) { $('#main').innerHTML = '<div class="card">Could not load course data. Check your connection and reload.</div>'; return; }
