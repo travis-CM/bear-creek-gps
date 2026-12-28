@@ -135,20 +135,23 @@ struct WatchView: View {
     }
 
     private var holeBar: some View {
-        HStack(spacing: 0) {
-            stepButton("chevron.left", -1, "Previous hole")
-            Spacer(minLength: 0)
+        ZStack {   // arrows at the edges, label over the space between, so it fits the 40 mm watch
+            HStack(spacing: 0) {
+                stepButton("chevron.left", -1, "Previous hole", .leading)
+                Spacer(minLength: 0)
+                stepButton("chevron.right", 1, "Next hole", .trailing)
+            }
             Text(m.holeLabel).font(.system(size: 17, weight: .bold)).foregroundStyle(Color.white)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            Spacer(minLength: 0)
-            stepButton("chevron.right", 1, "Next hole")
+                .padding(.horizontal, 24).allowsHitTesting(false)
         }
     }
 
-    private func stepButton(_ icon: String, _ d: Int, _ name: String) -> some View {
+    private func stepButton(_ icon: String, _ d: Int, _ name: String, _ side: Alignment) -> some View {
         Button { m.step(d) } label: {
             Image(systemName: icon).font(.system(size: 17, weight: .bold)).foregroundStyle(labelGray)
-                .frame(width: 44, height: 30).contentShape(Rectangle())
+                .padding(.horizontal, 7)
+                .frame(width: 44, height: 30, alignment: side).contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
         .opacity(dim ? 0.0 : 1.0)
@@ -230,8 +233,8 @@ struct HazardView: View {
     }
 
     private func hazardLine(_ label: String, _ real: Double, _ plays: Double) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(label).font(.system(size: 13, weight: .bold)).foregroundStyle(labelGray)
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(label).font(.system(size: 13, weight: .bold)).foregroundStyle(labelGray).lineLimit(1).fixedSize()
             Spacer(minLength: 0)
             Yards(value: real, size: 28, color: distNum)
             Yards(value: plays, size: 20, color: playsNum)
