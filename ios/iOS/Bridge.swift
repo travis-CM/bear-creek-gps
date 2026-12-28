@@ -74,10 +74,10 @@ final class Bridge: NSObject, ObservableObject, CLLocationManagerDelegate, WCSes
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let watchStale = lastWatchFix.map { Date().timeIntervalSince($0) > 20 } ?? true
+        if lowPower && watchStale { applyGPSMode() }   // the Watch went quiet: phone back to full power, even if this fix is too coarse to use
         guard let l = locations.last, l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100,
               abs(l.timestamp.timeIntervalSinceNow) < 15 else { return }
-        let watchStale = lastWatchFix.map { Date().timeIntervalSince($0) > 20 } ?? true
-        if lowPower && watchStale { applyGPSMode() }   // the Watch went quiet: phone back to full power
         if source == "phone" || watchStale {
             sendLocation(l.coordinate.latitude, l.coordinate.longitude, l.horizontalAccuracy, "phone")
         }
