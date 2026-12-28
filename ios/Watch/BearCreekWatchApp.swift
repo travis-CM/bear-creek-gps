@@ -77,7 +77,7 @@ struct WatchView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         firstScreen(hero: heroSize(geo.size))
-                            .padding(.bottom, geo.safeAreaInsets.bottom + 2)
+                            .padding(.bottom, min(geo.safeAreaInsets.bottom, 20) + 2)   // clear of the page dots
                             .frame(minHeight: geo.size.height + geo.safeAreaInsets.bottom)
                             .id("top")
                         Caption(text: "GREEN").padding(.top, 4).padding(.bottom, 6)
