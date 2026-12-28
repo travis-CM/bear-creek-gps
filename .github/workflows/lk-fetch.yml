@@ -1,37 +1,19 @@
-name: Fetch Lake Kiowa data
+name: Fetch course relations with full geometry (branch only)
 on:
   push:
     branches: [lk-data]
     paths: ['.github/workflows/lk-fetch.yml']
-permissions:
-  contents: write
+permissions: { contents: write }
 jobs:
-  fetch:
+  go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: OSM golf features + water
-        run: |
-          B='33.540,-97.060,33.610,-96.960'
-          Q="[out:json][timeout:180];(way[golf]($B);relation[golf]($B);way[natural=water]($B);relation[natural=water]($B);way[leisure=golf_course]($B);relation[leisure=golf_course]($B););out geom tags;"
-          W="[out:json][timeout:120];way[waterway]($B);out geom tags;"
-          for i in 1 2 3 4; do for U in https://overpass-api.de/api/interpreter https://maps.mail.ru/osm/tools/overpass/api/interpreter https://overpass.kumi.systems/api/interpreter; do
-            curl -sS -m 200 --data-urlencode "data=$Q" "$U" -o o.json && python3 -c "import json;d=json.load(open('o.json'));assert 'remark' not in d;print(len(d['elements']))" && mv o.json lk_osm.json && break 2
-          done; sleep 20; done
-          for i in 1 2 3 4; do for U in https://overpass-api.de/api/interpreter https://maps.mail.ru/osm/tools/overpass/api/interpreter https://overpass.kumi.systems/api/interpreter; do
-            curl -sS -m 150 --data-urlencode "data=$W" "$U" -o w.json && python3 -c "import json;d=json.load(open('w.json'));assert 'remark' not in d;print(len(d['elements']))" && mv w.json lk_water.json && break 2
-          done; sleep 20; done
-          curl -sS -m 180 -o dem_lk.tif "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox=-97.060,33.540,-96.960,33.610&bboxSR=4326&imageSR=4326&size=1400,1000&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image" || true
-          python3 - <<'PY'
-          import json, collections
-          e = json.load(open('lk_osm.json'))['elements']
-          print(collections.Counter(x['tags'].get('golf') or x['tags'].get('leisure') or x['tags'].get('natural') for x in e))
-          for x in e:
-              t = x['tags']
-              if t.get('golf') == 'hole' or t.get('leisure') == 'golf_course':
-                  print(x['type'], x['id'], {k: v for k, v in t.items() if k in ('name','ref','par','handicap','golf:course:name','golf')}, x.get('bounds'))
-          PY
-      - name: Commit
-        run: |
-          git config user.name "github-actions"; git config user.email "github-actions@users.noreply.github.com"
-          git add lk_osm.json lk_water.json dem_lk.tif 2>/dev/null; git commit -m "Lake Kiowa OSM data [lk]" || true; git push
+      - run: |
+          fetch() { for u in https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter; do
+            curl -sS -m 200 -A golfhub-app -o "$2" --data-urlencode "data=$1" $u && python3 -c "import json,sys;e=json.load(open('$2'))['elements'];print('$2',len(e),sum('members' in x for x in e));sys.exit(0 if e else 1)" && return 0; sleep 10; done; return 1; }
+          fetch '[out:json][timeout:180];(relation[natural=water](33.545,-97.05,33.605,-96.98);relation[golf](33.550,-97.035,33.600,-97.000););out geom;' lk_rel.json
+          fetch '[out:json][timeout:180];(relation[natural=water](32.985,-97.215,33.020,-97.160);relation[golf](32.985,-97.215,33.020,-97.160););out geom;' tcc_rel.json
+          fetch '[out:json][timeout:180];(relation[natural=water](32.84,-97.08,32.88,-97.035);relation[golf](32.84,-97.08,32.88,-97.035););out geom;' bc_rel.json || true
+          git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
+          git add -A && git commit -m "relations" && git push
