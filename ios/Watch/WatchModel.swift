@@ -132,8 +132,7 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
             WCSession.default.delegate = self
             WCSession.default.activate()
         }
-        fetchWeather()
-        startWorkout()
+        startWorkout()   // weather: from the phone, or fetched at the first GPS fix (never for a guessed place)
         setActive(true)
     }
 
