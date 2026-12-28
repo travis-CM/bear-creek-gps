@@ -46,7 +46,7 @@ function save() { // called after every change (incl. each keystroke in name fie
     saveErr = false;
   } catch (e) { saveErr = true; }
 }
-function defaultName() { const d = new Date(); return `${pref.mode === 'scramble' ? 'Scramble' : 'Round'} · ${pref.course} · ${d.toLocaleDateString([], {month: 'short', day: 'numeric'})}`; }
+function defaultName() { const d = new Date(); return `${pref.mode === 'scramble' ? 'Scramble' : 'Round'} · ${pref.course} · ${d.toLocaleDateString([], {timeZone: 'America/Chicago', month: 'short', day: 'numeric'})}`; }
 function resumeRound(id) { const r = rounds()[id]; if (!r) return; S = r; fixTee(S); loadDEM(); viewHole = S.cur; target = null; manualMe = null; tapMode = 'target'; pendingScore = null; gpsCand = null; tab = S.ended ? 'card' : 'hole'; save(); requestWake(); render(); fitHole(true); loadWx(true); }
 function deleteRound(id) { const r = rawRounds(); if (!r[id] || !confirm(`Delete "${r[id].name}" permanently?`)) return; delete r[id]; try { localStorage.setItem(LS_ROUNDS, JSON.stringify(r)); } catch (e) {} if (S && S.id === id) { S = null; endLive(); } render(); }
 function reopenRound() { if (!S || !S.ended) return; S.ended = null; tab = 'hole'; viewHole = S.cur; save(); requestWake(); render(); fitHole(true); } // finished too early (mis-tap, scored 18 before playing it)
@@ -236,7 +236,7 @@ function combineWx() {
   if (cur.apparent_temperature == null) cur.apparent_temperature = cur.temperature_2m;
   const age = Date.now() - (obsFresh ? wxObs.fetchedAt : wxModel.fetchedAt || 0);
   if (age > WX_WIND_KEEP) { cur.wind_speed_10m = 0; cur.wind_gusts_10m = 0; } // old wind is worse than no wind
-  wx = {current: cur, hourly: wxModel && wxModel.hourly, daily: wxModel && wxModel.daily, aged: age > 10 * 60e3, ageMin: Math.round(age / 60e3),
+  wx = {current: cur, noWind: age > WX_WIND_KEEP, at: Date.now() - age, hourly: wxModel && wxModel.hourly, off: wxModel && wxModel.utc_offset_seconds != null ? wxModel.utc_offset_seconds : -21600, daily: wxModel && wxModel.daily, aged: age > 10 * 60e3, ageMin: Math.round(age / 60e3),
         src: obsFresh ? wxStn()[1] + ' (measured)' + (modelWind ? ' · wind: model at your spot' : '') : 'Open-Meteo model', obsTs: obsFresh ? wxObs.ts : (wxModel && wxModel.ts)};
 }
 async function loadWx(force) {
@@ -255,6 +255,7 @@ async function loadWx(force) {
   combineWx();
   const fresh = gotWx || (wxObs && Date.now() - wxObs.fetchedAt < 5e3); // did anything arrive in this call?
   if (wx && fresh) { wxTs = Date.now(); wxErr = ''; } else wxErr = 'weather offline — retrying';
+  if (fresh) try { localStorage.setItem('bcgps_wx_v1', JSON.stringify({wxModel, wxObs, wxTs})); } catch (e) {}
   wxLoading = false;
   const ae = document.activeElement;
   if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) { renderHeader(); return; }
@@ -277,7 +278,7 @@ async function loadNWS() { // live observation from the club's nearest NWS stati
     wxObs = {current: cur, ts: new Date(p.timestamp).getTime(), stn, fetchedAt: Date.now()};
   } catch (e) {}
 }
-function wxAge() { if (!wx) return ''; const s = Math.round((Date.now() - wxTs) / 1000); return `Live · ${wx.src} as of ${fmtClock(wx.obsTs)} · checked ${s < 60 ? s + 's' : Math.round(s / 60) + 'm'} ago`; }
+function wxAge() { if (!wx) return ''; const s = Math.round((Date.now() - wxTs) / 1000); return `${wx.aged ? 'Last' : 'Live'} · ${wx.src} as of ${fmtClock(wx.obsTs)} · checked ${s < 60 ? s + 's' : Math.round(s / 60) + 'm'} ago`; }
 function airDensity(tF, hPa, rh) { // kg/m3, moist air
   const T = (tF - 32) * 5 / 9, es = 6.1078 * Math.pow(10, 7.5 * T / (T + 237.3)), pv = rh / 100 * es, pd = hPa - pv;
   return (pd * 100) / (287.058 * (T + 273.15)) + (pv * 100) / (461.495 * (T + 273.15));
@@ -306,7 +307,7 @@ function plChips(r) {
   const f = v => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v));
   const out = [];
   if (r.dh != null) out.push(`<span class="chip">${r.dh >= 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.dh))} ft <b>${f(r.slope)}</b></span>`);
-  if (wx) out.push(`<span class="chip">wind <b>${f(r.wind)}</b></span>`, `<span class="chip">air <b>${f(r.air)}</b></span>`);
+  if (wx) out.push(wx.noWind ? '<span class="chip">no recent wind</span>' : `<span class="chip">wind <b>${f(r.wind)}</b></span>`, `<span class="chip">air <b>${f(r.air)}</b></span>`);
   if (Math.abs(r.aim) >= 1.5) out.push(`<span class="chip">aim <b>${Math.round(Math.abs(r.aim))} yd ${r.aim > 0 ? 'right' : 'left'}</b></span>`);
   return out.join('');
 }
@@ -370,7 +371,7 @@ function pushNativeState() { // tell the iPhone app (and through it the Watch) w
   if (!NATIVE || !C) return;
   const n = viewHole, p = pinOf(n), c = wx && wx.current;
   const st = {type: 'state', course: course(), club: clubOf(course()), hole: n, tee: tee(), par: H(n).par, pin: [p[0], p[1]], pinSet: !!(S && S.holes[n] && S.holes[n].pin), shots: S && S.started && !S.ended && S.holes[S.cur] ? counted(S.holes[S.cur]) : -1, cur: S && S.started && !S.ended ? S.cur : 0};
-  if (c) st.wx = {t: c.temperature_2m, rh: c.relative_humidity_2m, p: c.surface_pressure, ws: c.wind_speed_10m, wd: c.wind_direction_10m};
+  if (c) st.wx = {t: c.temperature_2m, rh: c.relative_humidity_2m, p: c.surface_pressure, ws: c.wind_speed_10m, wd: c.wind_direction_10m, at: Math.round(wx.at / 1000)};
   const k = JSON.stringify(st); if (k !== lastNativeState) { lastNativeState = k; postNative(st); }
   try { // yardages for the lock-screen Live Activity (only while a round is on)
     if (!S || S.ended) return;
@@ -430,7 +431,7 @@ function trackHoleByGPS() {
 }
 function hs(n) { return S.holes[n] || (S.holes[n] = {shots: [], adj: null, done: false}); }
 function fmtDur(ms) { if (ms == null || ms < 0) return '—'; const m = Math.floor(ms / 60e3), h = Math.floor(m / 60); return h ? `${h}:${String(m % 60).padStart(2, '0')}` : `${m}m`; }
-function fmtClock(ts) { return ts ? new Date(ts).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '—'; }
+function fmtClock(ts) { return ts ? new Date(ts).toLocaleTimeString([], {timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit'}) : '—'; }
 function holeTime(n) {
   const st = S && S.holes[n]; if (!st) return null;
   const a = st.gpsIn || st.startTs, b = st.gpsOut || st.endTs || (n === S.cur && !S.ended ? Date.now() : null);
@@ -747,7 +748,7 @@ async function downloadOffline() {
   offBusy = false;
 }
 function offKey(k) { return k === 'bc' ? 'bc_offline' : 'bc_offline_' + k; } // Bear Creek keeps its old key
-function offlineStatus() { let t = null; try { t = localStorage.getItem(offKey(clubOf(course()))); } catch (e) {} return t ? '✅ Saved ' + new Date(+t).toLocaleDateString([], {month: 'short', day: 'numeric'}) : 'Not saved yet'; }
+function offlineStatus() { let t = null; try { t = localStorage.getItem(offKey(clubOf(course()))); } catch (e) {} return t ? '✅ Saved ' + new Date(+t).toLocaleDateString([], {timeZone: 'America/Chicago', month: 'short', day: 'numeric'}) : 'Not saved yet'; }
 function initMap() {
   if (map) return;
   map = L.map('map', {zoomControl: false, attributionControl: true, tap: true, maxZoom: 21, rotate: true, bearing: 0, touchRotate: false, shiftKeyRotate: false, rotateControl: false, compassBearing: false});
@@ -944,7 +945,7 @@ function renderHeader() {
   if (S && S.started) {
     const t = totals(), pi = paceInfo();
     $('#clock').innerHTML = `<b>${fmtDur((S.ended || Date.now()) - S.started)}</b> · <span class="${relCls(t.r)}">${relStr(t.thru ? t.r : null)}</span>${t.thru ? ' thru ' + t.thru : ''}<br>hole ${fmtDur(holeTime(S.cur))}${pi && pi.done ? ` · <span class="${pi.diff > 3 ? 'over' : 'under'}">${pi.diff > 0 ? pi.diff + 'm behind' : Math.abs(pi.diff) + 'm ahead'}</span>` : ''}`;
-  } else $('#clock').innerHTML = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  } else $('#clock').innerHTML = new Date().toLocaleTimeString([], {timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit'});
 }
 function renderBanner() {
   let html = '';
@@ -1004,7 +1005,7 @@ function liveHtml(part) {
       <button class="sm" style="flex:0" onclick="target=null;render()">✕</button></div><div class="chips">${plChips(a)}</div></div>`;
   }
   const c = wx && wx.current;
-  const wxHtml = c ? (() => { const rel = c.wind_direction_10m - bearing(from, pin) + 180; return `<span class="chip">🌡 <b>${Math.round(c.temperature_2m)}°</b></span><span class="chip">💨 <b>${Math.round(c.wind_speed_10m)}</b> mph ${compass(c.wind_direction_10m)} (gust ${Math.round(c.wind_gusts_10m)}) <span class="windArrow" style="transform:rotate(${rel}deg)">⬆</span> ${c.wind_speed_10m < 2 ? 'calm' : pl.head > 2 ? '<b>into</b>' : pl.head < -2 ? '<b>helping</b>' : 'cross'}</span><span class="chip">💧 ${c.relative_humidity_2m}%</span><span class="chip">${Math.round(c.surface_pressure)} hPa</span><span class="chip">🔄 ${wxAge()}</span>`; })() : `<span class="chip">${wxErr || 'loading weather…'}</span>`;
+  const wxHtml = c ? (() => { const rel = c.wind_direction_10m - bearing(from, pin) + 180; return `<span class="chip">🌡 <b>${Math.round(c.temperature_2m)}°</b></span>${wx.noWind ? '' : `<span class="chip">💨 <b>${Math.round(c.wind_speed_10m)}</b> mph ${compass(c.wind_direction_10m)} (gust ${Math.round(c.wind_gusts_10m)}) <span class="windArrow" style="transform:rotate(${rel}deg)">⬆</span> ${c.wind_speed_10m < 2 ? 'calm' : pl.head > 2 ? '<b>into</b>' : pl.head < -2 ? '<b>helping</b>' : 'cross'}</span>`}<span class="chip">💧 ${c.relative_humidity_2m}%</span><span class="chip">${Math.round(c.surface_pressure)} hPa</span><span class="chip">🔄 ${wxAge()}</span>`; })() : `<span class="chip">${wxErr || 'loading weather…'}</span>`;
   return `  <div class="small mut" style="padding:4px 12px">${posLabel()}${tapMode !== 'target' ? ` — <b class="warnTxt">tap the map to place ${tapMode === 'pin' ? 'the pin' : 'yourself'}</b>` : ' — tap map to measure'}</div>
   <div class="dist"><div><div class="lab">Front</div><div class="num sm2">${Math.round(fb.f)}</div><div class="pl">plays ${Math.round(fb.f + (pl.total - pl.d))}</div></div>
     <div><div class="lab">Back</div><div class="num sm2">${Math.round(fb.b)}</div><div class="pl">plays ${Math.round(fb.b + (pl.total - pl.d))}</div></div></div>
@@ -1129,7 +1130,7 @@ function renderSetup() {
   </div>
   ${(() => { const rs = Object.values(rounds()).sort((x, y) => (y.updated || 0) - (x.updated || 0)); if (!rs.length) return '';
     return `<div class="card"><b>Saved rounds</b><div class="small mut">Saved on this phone after every tap and keystroke. Resume any time.</div>${rs.map(r => { const sm = roundSummary(r);
-      return `<div class="shot"><span class="t"><b>${esc(r.name)}</b><br><span class="small mut">${r.course} · ${r.tee} · ${new Date(r.started).toLocaleDateString([], {month: 'short', day: 'numeric'})} ${fmtClock(r.started)} · ${sm.thru ? relStr(sm.rr) + ' thru ' + sm.thru : 'not started'} · ${r.ended ? '✅ finished' : '<span class="warnTxt">in progress</span>'}</span></span><button class="sm ${r.ended ? '' : 'pri'}" onclick="resumeRound('${r.id}')">${r.ended ? 'Open' : 'Resume'}</button><button class="x" onclick="deleteRound('${r.id}')">🗑</button></div>`; }).join('')}</div>`; })()}
+      return `<div class="shot"><span class="t"><b>${esc(r.name)}</b><br><span class="small mut">${r.course} · ${r.tee} · ${new Date(r.started).toLocaleDateString([], {timeZone: 'America/Chicago', month: 'short', day: 'numeric'})} ${fmtClock(r.started)} · ${sm.thru ? relStr(sm.rr) + ' thru ' + sm.thru : 'not started'} · ${r.ended ? '✅ finished' : '<span class="warnTxt">in progress</span>'}</span></span><button class="sm ${r.ended ? '' : 'pri'}" onclick="resumeRound('${r.id}')">${r.ended ? 'Open' : 'Resume'}</button><button class="x" onclick="deleteRound('${r.id}')">🗑</button></div>`; }).join('')}</div>`; })()}
   <div class="card small mut">Tip: open this once on Wi-Fi before the round, then in Safari tap Share → <b>Add to Home Screen</b> so it opens full-screen. Allow location when asked.</div>`;
 }
 function setCourse(cn) { // callers re-render; switching club loads that club's elevation grid
@@ -1231,7 +1232,7 @@ function renderCard() {
     return `<div class="card"><b>📊 ${S.mode === 'scramble' ? 'Team' : 'Your'} stats</b>
       <div class="dist" style="margin:8px 0 0"><div><div class="lab">Fairways</div><div class="num sm2">${pct(s.fh, s.ft)}</div><div class="small mut">${s.fh}/${s.ft}</div></div><div><div class="lab">Greens (GIR)</div><div class="num sm2">${pct(s.gh, s.gt)}</div><div class="small mut">${s.gh}/${s.gt}</div></div><div><div class="lab">Putts</div><div class="num sm2">${s.putts}</div><div class="small mut">${(s.putts / Math.max(1, s.ph)).toFixed(1)}/hole</div></div></div>
       <div class="small" style="margin-top:8px">${s.dist.eagle ? '🦅 ' + s.dist.eagle + ' eagle · ' : ''}🐦 ${s.dist.birdie} birdie · ${s.dist.par} par · ${s.dist.bogey} bogey · ${s.dist.dbl} double+</div>
-      ${past.length ? `<div style="margin-top:10px"><b>Trend — last ${past.length} round${past.length > 1 ? 's' : ''}</b><table style="margin-top:4px"><tr><th class="l">Date</th><th>Score</th><th>FIR</th><th>GIR</th><th>Putts/18</th></tr>${past.map(x => `<tr><td class="l">${new Date(x.r.started).toLocaleDateString([], {month: 'short', day: 'numeric'})}</td><td class="${relCls(x.s.rel)}">${relStr(x.s.rel)} <span class="mut small">(${x.s.thru})</span></td><td>${pct(x.s.fh, x.s.ft)}</td><td>${pct(x.s.gh, x.s.gt)}</td><td>${(x.s.putts / Math.max(1, x.s.ph) * 18).toFixed(0)}</td></tr>`).join('')}</table></div>` : ''}</div>`; })()}
+      ${past.length ? `<div style="margin-top:10px"><b>Trend — last ${past.length} round${past.length > 1 ? 's' : ''}</b><table style="margin-top:4px"><tr><th class="l">Date</th><th>Score</th><th>FIR</th><th>GIR</th><th>Putts/18</th></tr>${past.map(x => `<tr><td class="l">${new Date(x.r.started).toLocaleDateString([], {timeZone: 'America/Chicago', month: 'short', day: 'numeric'})}</td><td class="${relCls(x.s.rel)}">${relStr(x.s.rel)} <span class="mut small">(${x.s.thru})</span></td><td>${pct(x.s.fh, x.s.ft)}</td><td>${pct(x.s.gh, x.s.gt)}</td><td>${(x.s.putts / Math.max(1, x.s.ph) * 18).toFixed(0)}</td></tr>`).join('')}</table></div>` : ''}</div>`; })()}
   ${use}
   <div class="card" style="padding:6px"><div class="small mut" style="padding:4px 6px">All tees — your hole (${S.cur}) and tee (${S.tee}) highlighted</div>${scorecardTable(S.course, S.tee, S.ended ? null : S.cur, false)}</div>
   ${S.ended || Object.values(S.holes).some(x => x.done) ? '' : `<div class="card"><b>Starting hole</b> <span class="small mut">(shotgun) — currently #${S.order[0]}; can be changed until the first hole is scored</span>${startGrid('setStart(N)', S.order[0])}</div>`}`;
@@ -1250,7 +1251,7 @@ function renderPins() {
   const rows = S ? S.order.map(n => { const st = hs(n), h = H(n), g = greenAxis(h); return `<tr><td><b>${n}</b></td><td>${st.pin ? '✅' : '<span class="mut">mid</span>'}</td><td>${['F', 'M', 'B'].map((k, i) => `<button class="sm" onclick="quickPin(${n},${[0.25, 0.5, 0.75][i]})">${k}</button>`).join(' ')}</td><td class="small mut">${Math.round(g.depthYds)}y deep</td><td><button class="sm" onclick="tab='hole';goHole(${n},false);tapMode='pin';render()">tap</button> ${st.pin ? `<button class="sm" onclick="hs(${n}).pin=null;save();render()">✕</button>` : ''}</td></tr>`; }).join('') : '';
   $('#main').innerHTML = `<div class="card"><b>📷 Pin sheet</b><div class="small mut">Snap the pin sheet the starter hands out. It stays on this phone so you can check it on every hole.</div>
     <button class="pri" style="width:100%;margin-top:8px" onclick="$('#photoIn').click()">${photo ? 'Retake photo' : 'Take photo of pin sheet'}</button>
-    ${photo ? `<img id="photo" src="${photo}" style="margin-top:8px" onclick="showPhoto()"><div class="small mut">${photoTs ? '📅 Taken ' + new Date(photoTs).toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ' + fmtClock(photoTs) + ' · ' : ''}Tap the photo to view it full-size.</div><button class="sm" style="margin-top:6px" onclick="removePhoto()">🗑 Remove photo</button>` : ''}</div>
+    ${photo ? `<img id="photo" src="${photo}" style="margin-top:8px" onclick="showPhoto()"><div class="small mut">${photoTs ? '📅 Taken ' + new Date(photoTs).toLocaleDateString([], {timeZone: 'America/Chicago', month: 'short', day: 'numeric'}) + ' ' + fmtClock(photoTs) + ' · ' : ''}Tap the photo to view it full-size.</div><button class="sm" style="margin-top:6px" onclick="removePhoto()">🗑 Remove photo</button>` : ''}</div>
   ${S ? `<div class="card"><b>Set today's pins</b><div class="small mut">Quick: F / M / B = front, middle, back third of the green. Exact: type them below, or use "tap" to drop the pin on the map. Distances update right away.</div>
     <table style="margin-top:6px"><tr><th>#</th><th></th><th>Quick</th><th>Green</th><th>Map</th></tr>${rows}</table></div>
   <div class="card"><b>Type exact pins</b><div class="small mut">One per line: <code>hole  yards-on  [L/R yards]</code><br>e.g. <code>1 22 L4</code> · <code>2 12</code> · <code>3 30 R6</code> · <code>4 18 C</code></div>
@@ -1278,7 +1279,7 @@ $('#photoIn').addEventListener('change', e => {
 function renderInfo() {
   const c = wx && wx.current, cr = C.courses[course()];
   let hourly = '';
-  if (wx && wx.hourly) { const now = Date.now(); const idx = wx.hourly.time.map((t, i) => [new Date(t).getTime(), i]).filter(([t]) => t > now - 3600e3).slice(0, 6);
+  if (wx && wx.hourly) { const now = Date.now(); const idx = wx.hourly.time.map((t, i) => [Date.parse(t + 'Z') - wx.off * 1000, i]).filter(([t]) => t > now - 3600e3).slice(0, 6);
     hourly = `<table><tr><th class="l">Time</th><th>°F</th><th>Wind</th><th>Gust</th><th>Rain</th></tr>${idx.map(([t, i]) => `<tr><td class="l">${fmtClock(t)}</td><td>${Math.round(wx.hourly.temperature_2m[i])}</td><td>${Math.round(wx.hourly.wind_speed_10m[i])} ${compass(wx.hourly.wind_direction_10m[i])}</td><td>${Math.round(wx.hourly.wind_gusts_10m[i])}</td><td>${wx.hourly.precipitation_probability[i]}%</td></tr>`).join('')}</table>`; }
   const rho = c ? airDensity(c.temperature_2m, c.surface_pressure, c.relative_humidity_2m) : null;
   const cl = club(), ck = clubOf(course()), dg = String(cl.phone || '').replace(/\D/g, ''), lk = CLUB_LINKS[ck]; // club contact (tel: from the digits)
@@ -1288,7 +1289,7 @@ function renderInfo() {
     <a style="color:var(--acc)" target="_blank" href="${lk.site}">Club website</a> · <a style="color:var(--acc)" target="_blank" href="${lk.tee}">Tee times</a>` : ''}</div></div>`;
   $('#main').innerHTML = `
   <div class="card"><b>Weather now</b> <span class="small mut">${wxAge()}</span>
-    ${c ? `<div style="font-size:22px;font-weight:800;margin:4px 0">${Math.round(c.temperature_2m)}°F · wind ${Math.round(c.wind_speed_10m)} mph ${compass(c.wind_direction_10m)}, gusts ${Math.round(c.wind_gusts_10m)}</div>
+    ${c ? `<div style="font-size:22px;font-weight:800;margin:4px 0">${Math.round(c.temperature_2m)}°F · ${wx.noWind ? 'no recent wind reading' : `wind ${Math.round(c.wind_speed_10m)} mph ${compass(c.wind_direction_10m)}, gusts ${Math.round(c.wind_gusts_10m)}`}</div>
     <div class="small mut">Feels ${Math.round(c.apparent_temperature)}° · humidity ${c.relative_humidity_2m}% · pressure ${Math.round(c.surface_pressure)} hPa · air density ${((rho / RHO0 - 1) * 100).toFixed(1)}% vs. standard (70°F, sea level) → ball flies about ${Math.abs((rho / RHO0 - 1) * 55).toFixed(1)}% ${rho > RHO0 ? 'shorter' : 'farther'}${wx.daily ? ' · sunrise ' + wx.daily.sunrise[0].slice(11) : ''}</div>${hourly}` : `<div class="mut">${wxErr || 'Loading…'}</div>`}</div>
   <div class="card small"><b>How "plays like" is calculated</b><br>
     • <b>Slope:</b> elevation at you vs. the target from USGS lidar (1 m grid on the greens, 5 m elsewhere); 1 yd per 3 ft uphill (≈0.9 downhill).<br>
@@ -1304,22 +1305,35 @@ function renderInfo() {
 
 /* ---------------- wake lock ---------------- */
 async function requestWake() { try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } } catch (e) {} }
-window.addEventListener('pagehide', () => save());
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); if (document.visibilityState === 'visible') { if (S && S.started && !S.ended) requestWake(); loadWx(true); render(); } });
+// the same round open in two tabs: the newer copy wins; a tab going to sleep never writes over it, and a tab waking up takes it over
+function newerElsewhere() { const c = S && S.id && rawRounds()[S.id]; return !!c && (c.updated || 0) > (S.updated || 0); }
+function lifeSave() { if (!newerElsewhere()) save(); }
+function adoptStored() {
+  if (!newerElsewhere()) return; const r = rounds()[S.id]; if (!r) return;
+  const was = S.cur; S = r; pendingScore = null;
+  if (S.cur !== was) { viewHole = S.cur; target = null; manualMe = null; tapMode = 'target'; }
+  render();
+}
+window.addEventListener('pagehide', lifeSave);
+window.addEventListener('storage', e => { if (e.key === LS_ROUNDS) adoptStored(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') lifeSave(); if (document.visibilityState === 'visible') { adoptStored(); if (S && S.started && !S.ended) requestWake(); loadWx(true); render(); } });
 
 /* ---------------- manual update ---------------- */
 async function forceUpdate() {
   if (!confirm('Reload the app from the server? Your round is saved first.')) return; // top-right button: a mis-tap must not wipe the caches
   if (!navigator.onLine) { alert('No signal — connect to Wi-Fi or cellular to update the app.'); return; }
   const b = $('#updBtn'); if (b) b.textContent = '⏳';
-  try { save(); } catch (e) {}
-  // refresh the real script URLs (app.js?v=N, vendor/…), and only wipe the caches once every file came back: a failed update must not leave the app empty
-  const files = ['./', 'index.html', 'sw.js', 'course.json', 'manifest.json'].concat([...document.scripts].map(s => s.getAttribute('src')).filter(Boolean));
-  let ok = false;
-  try { const rs = await Promise.all(files.map(f => fetch(f, {cache: 'reload'}).catch(() => null))); ok = rs.every(r => r && r.ok); } catch (e) {}
-  if (!ok) { if (b) b.textContent = '🔄'; alert('Could not reach the server — try again with better signal.'); return; }
-  try { if ('caches' in window) { for (const k of await caches.keys()) if (/^bcgps-v/.test(k) || k === 'bcgps-data') await caches.delete(k); } } catch (e) {}
-  try { if (navigator.serviceWorker) { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } } catch (e) {}
+  try { lifeSave(); } catch (e) {}
+  // Fetch every app file from the server itself (?live=1 makes the service worker pass it through) and only then replace the saved copies, all together.
+  // Nothing is ever deleted first: with a dead or stalled connection the app stays as it is and still opens offline.
+  const files = ['./', 'index.html', 'sw.js', 'course.json', 'manifest.json', 'vendor/leaflet.css'].concat([...document.scripts].map(s => s.getAttribute('src')).filter(Boolean));
+  const get = f => Promise.race([fetch(f + (f.includes('?') ? '&' : '?') + 'live=1', {cache: 'reload'}).then(async r => { await r.clone().arrayBuffer(); return r; }), new Promise((_, no) => setTimeout(no, 20000))]).catch(() => null);
+  const rs = await Promise.all(files.map(get));
+  if (!rs.every(r => r && r.ok)) { if (b) b.textContent = '🔄'; alert('Could not reach the server — try again with better signal.'); return; }
+  try {
+    for (const k of await caches.keys()) if (/^bcgps-v/.test(k)) { const c = await caches.open(k); await Promise.all(files.map((f, i) => { const u = new URL(f, location.href); return c.put(u.origin + u.pathname, rs[i].clone()); })); }
+    await (await caches.open('bcgps-data')).put('course.json', rs[files.indexOf('course.json')].clone());
+  } catch (e) {}
   location.replace(location.pathname + '?u=' + Date.now());
 }
 
@@ -1336,6 +1350,7 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab =
   S = cur ? (rounds()[cur] || null) : null;
   if (S && (S.preview || S.ended)) S = null; // finished rounds open from the list
   if (S) { fixTee(S); viewHole = S.cur; if (S.started && !S.ended) requestWake(); if (S.pendingScore && !hs(S.pendingScore).done) pendingScore = S.pendingScore; }
+  try { const w = load('bcgps_wx_v1'); if (w) { wxModel = w.wxModel; wxObs = w.wxObs; wxTs = w.wxTs || 0; combineWx(); } } catch (e) { wx = wxModel = wxObs = null; } // last weather survives a reload; the age rules in combineWx still apply
   loadDEM(); // the club of the round (or of the saved pref)
   startGPS();
   try { render(); } catch (e) { // a broken saved round must not brick the app; it stays in Saved rounds
