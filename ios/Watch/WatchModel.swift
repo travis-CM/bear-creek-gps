@@ -242,12 +242,21 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
     func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didCollectDataOf collectedTypes: Set<HKSampleType>) {}
     func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
 
+    private var phoneHole = 0   // hole and pin in the phone's last state (0 = none yet)
+    private var phonePin: (Double, Double)?
+    private var phonePinSet = false
     private var stepAt: Date?   // the phone's pushes don't override a hole picked on the watch for 60 s
     func step(_ d: Int) {
         stepAt = Date()
         hole = (hole - 1 + d + 18) % 18 + 1
-        pin = nil
-        pinSet = false
+        if hole == phoneHole {   // back on the phone's hole: its pin again, and follow the phone
+            pin = phonePin
+            pinSet = phonePinSet
+            stepAt = nil
+        } else {
+            pin = nil
+            pinSet = false
+        }
         UserDefaults.standard.set(hole, forKey: "hole")
         updateLabel()
         recompute()
@@ -496,10 +505,17 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
         if let c = ctx["course"] as? String { course = c; UserDefaults.standard.set(c, forKey: "course") }
         if let c = ctx["club"] as? String { club = c; UserDefaults.standard.set(c, forKey: "club") }
         let watchPicked = stepAt.map { Date().timeIntervalSince($0) < 60 } ?? false
-        if !watchPicked {
-            if let h = (ctx["hole"] as? NSNumber)?.intValue, (1...18).contains(h) { hole = h; UserDefaults.standard.set(h, forKey: "hole") }
-            if let p = ctx["pin"] as? [NSNumber], p.count == 2 { pin = (p[0].doubleValue, p[1].doubleValue) }
-            pinSet = (ctx["pinSet"] as? NSNumber)?.boolValue ?? false
+        if let h = (ctx["hole"] as? NSNumber)?.intValue, (1...18).contains(h) {
+            phoneHole = h
+            phonePin = (ctx["pin"] as? [NSNumber]).flatMap { $0.count == 2 ? ($0[0].doubleValue, $0[1].doubleValue) : nil }
+            phonePinSet = (ctx["pinSet"] as? NSNumber)?.boolValue ?? false
+            if !watchPicked || h == hole {
+                hole = h
+                pin = phonePin
+                pinSet = phonePinSet
+                stepAt = nil
+                UserDefaults.standard.set(h, forKey: "hole")
+            }
         }
         curHole = (ctx["cur"] as? NSNumber)?.intValue ?? 0
         if let w = ctx["wx"] as? [String: Any] {
