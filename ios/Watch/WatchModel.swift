@@ -132,8 +132,7 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
             WCSession.default.delegate = self
             WCSession.default.activate()
         }
-        fetchWeather()
-        startWorkout()
+        startWorkout()   // weather: from the phone, or fetched at the first GPS fix (never for a guessed place)
         setActive(true)
     }
 
@@ -156,7 +155,8 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
                 }
             }
             lm.desiredAccuracy = kCLLocationAccuracyBest
-            lm.distanceFilter = roaming ? 5 : kCLDistanceFilterNone
+            roaming = false             // wrist up: take the next fix however small the move
+            lm.distanceFilter = kCLDistanceFilterNone
         } else if stream {          // phone is showing our GPS: keep accuracy, just fewer fixes
             lm.distanceFilter = 5
         } else {
@@ -177,6 +177,11 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
 
     private func tick() {
         let now = Date()
+        // stopped inside the 5 m filter: no fix arrives to say so, and the last number could be about 5 yd off
+        if roaming, let l = last, now.timeIntervalSince(l.timestamp) > 4 {
+            roaming = false
+            lm.distanceFilter = kCLDistanceFilterNone
+        }
         if page != 0 && now.timeIntervalSince(pageAt) > 10 { resetView() }
         else if let d = detailAt, now.timeIntervalSince(d) > 10 { resetView() }
     }
@@ -237,12 +242,21 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
     func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didCollectDataOf collectedTypes: Set<HKSampleType>) {}
     func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
 
+    private var phoneHole = 0   // hole and pin in the phone's last state (0 = none yet)
+    private var phonePin: (Double, Double)?
+    private var phonePinSet = false
     private var stepAt: Date?   // the phone's pushes don't override a hole picked on the watch for 60 s
     func step(_ d: Int) {
         stepAt = Date()
         hole = (hole - 1 + d + 18) % 18 + 1
-        pin = nil
-        pinSet = false
+        if hole == phoneHole {   // back on the phone's hole: its pin again, and follow the phone
+            pin = phonePin
+            pinSet = phonePinSet
+            stepAt = nil
+        } else {
+            pin = nil
+            pinSet = false
+        }
         UserDefaults.standard.set(hole, forKey: "hole")
         updateLabel()
         recompute()
@@ -276,7 +290,9 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let l = locations.last, l.horizontalAccuracy >= 0 else { return }
+        // same limits as the phone app: no coarse or cached fixes
+        guard let l = locations.last, l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100,
+              abs(l.timestamp.timeIntervalSinceNow) < 15 else { return }
         last = l
         // power: walking/riding between shots needs fewer fixes; standing at the ball gets full accuracy and every fix
         let sp = l.speed >= 0 ? l.speed : 0
@@ -489,17 +505,27 @@ final class WatchModel: NSObject, ObservableObject, CLLocationManagerDelegate, W
         if let c = ctx["course"] as? String { course = c; UserDefaults.standard.set(c, forKey: "course") }
         if let c = ctx["club"] as? String { club = c; UserDefaults.standard.set(c, forKey: "club") }
         let watchPicked = stepAt.map { Date().timeIntervalSince($0) < 60 } ?? false
-        if !watchPicked {
-            if let h = (ctx["hole"] as? NSNumber)?.intValue, (1...18).contains(h) { hole = h; UserDefaults.standard.set(h, forKey: "hole") }
-            if let p = ctx["pin"] as? [NSNumber], p.count == 2 { pin = (p[0].doubleValue, p[1].doubleValue) }
-            pinSet = (ctx["pinSet"] as? NSNumber)?.boolValue ?? false
+        if let h = (ctx["hole"] as? NSNumber)?.intValue, (1...18).contains(h) {
+            phoneHole = h
+            phonePin = (ctx["pin"] as? [NSNumber]).flatMap { $0.count == 2 ? ($0[0].doubleValue, $0[1].doubleValue) : nil }
+            phonePinSet = (ctx["pinSet"] as? NSNumber)?.boolValue ?? false
+            if !watchPicked || h == hole {
+                hole = h
+                pin = phonePin
+                pinSet = phonePinSet
+                stepAt = nil
+                UserDefaults.standard.set(h, forKey: "hole")
+            }
         }
-        curHole = (ctx["cur"] as? NSNumber)?.intValue ?? 0
         if let w = ctx["wx"] as? [String: Any] {
             for (k, v) in w { if let n = v as? NSNumber { wx[k] = n.doubleValue } }
             wxTime = Date()
         }
-        shotCount = (ctx["shots"] as? NSNumber)?.intValue ?? -1
+        // a relaunched phone app first sends only its GPS setting: that is not "round over"
+        if let s = ctx["shots"] as? NSNumber {
+            shotCount = s.intValue
+            curHole = (ctx["cur"] as? NSNumber)?.intValue ?? 0
+        }
         stream = (ctx["streamGPS"] as? NSNumber)?.boolValue ?? false
         updateLabel()
         recompute()

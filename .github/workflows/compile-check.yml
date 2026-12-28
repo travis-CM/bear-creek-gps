@@ -3,6 +3,7 @@ on:
   push:
     branches: [swarm-compile]
 permissions: { contents: read }
+concurrency: { group: swarm-compile, cancel-in-progress: true }
 jobs:
   build:
     runs-on: macos-26
@@ -17,3 +18,42 @@ jobs:
           xcodebuild -project ios/BearCreekGPS.xcodeproj -scheme BearCreekGPS -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build > build.log 2>&1; rc=$?
           grep -E "error:|warning: .*swift|\.swift:.*warning|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -80
           exit $rc
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { part: [watch-small, watch-large, phone] } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          brew install xcodegen
+          python3 -m pip install --break-system-packages pillow || python3 -m pip install pillow
+          xcrun simctl list runtimes; ls -d /Applications/Xcode_26*.app
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+          xcrun simctl list devicetypes | grep -iE "watch|iphone 1[67]"
+          python3 ios/make_assets.py && python3 simcheck/patch.py && cd ios && xcodegen generate
+      - name: Build
+        run: |
+          mkdir -p /tmp/simshots
+          b() { xcodebuild -project ios/BearCreekGPS.xcodeproj -scheme "$1" -configuration Debug -destination "$2" -derivedDataPath dd CODE_SIGNING_ALLOWED=NO "${@:3}" > /tmp/simshots/build.log 2>&1; rc=$?; grep -E "error:|BUILD|TEST BUILD" /tmp/simshots/build.log | sort -u | head -40; return $rc; }
+          if [ "${{ matrix.part }}" = phone ]; then b SimUI 'generic/platform=iOS Simulator' build-for-testing
+          else
+            b BearCreekGPSWatch 'generic/platform=watchOS Simulator' build || b BearCreekGPS 'generic/platform=iOS Simulator' build
+            if [ "${{ matrix.part }}" = watch-small ]; then
+              cp -R dd/Build/Products/Debug-watchsimulator/BearCreekGPSWatch.app /tmp/new.app; cp ios/Watch/WatchModel.swift /tmp/n.swift
+              cp simcheck/old/WatchModel.swift ios/Watch/WatchModel.swift; b BearCreekGPSWatch 'generic/platform=watchOS Simulator' build || b BearCreekGPS 'generic/platform=iOS Simulator' build
+              mkdir -p /tmp/old; cp -R dd/Build/Products/Debug-watchsimulator/BearCreekGPSWatch.app /tmp/old/BearCreekGPSWatch.app
+              rm -rf dd/Build/Products/Debug-watchsimulator/BearCreekGPSWatch.app; cp -R /tmp/new.app dd/Build/Products/Debug-watchsimulator/BearCreekGPSWatch.app
+            fi
+          fi
+      - name: Run
+        run: |
+          case "${{ matrix.part }}" in
+            watch-small) T=$(xcrun simctl list devicetypes | grep -E "Watch.*\(40mm\)" | tail -1 | sed -E 's/.*\((com[^)]*)\)$/\1/'); bash simcheck/watch.sh small "$T" /tmp/old/BearCreekGPSWatch.app ;;
+            watch-large) T=$(xcrun simctl list devicetypes | grep -E "Watch.*\((49|46)mm\)" | tail -1 | sed -E 's/.*\((com[^)]*)\)$/\1/'); bash simcheck/watch.sh large "$T" ;;
+            phone) bash simcheck/phone.sh
+              xcodebuild test-without-building -project ios/BearCreekGPS.xcodeproj -scheme SimUI -derivedDataPath dd -destination "id=$(cat /tmp/phone.udid)" 2>&1 | grep -E "Test Case|error|TEST" | head -30 ;;
+          esac
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.part }}", path: /tmp/simshots }
