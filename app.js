@@ -47,7 +47,7 @@ function save() { // called after every change (incl. each keystroke in name fie
 }
 function defaultName() { const d = new Date(); return `${pref.mode === 'scramble' ? 'Scramble' : 'Round'} · ${pref.course} · ${d.toLocaleDateString([], {month: 'short', day: 'numeric'})}`; }
 function resumeRound(id) { const r = rounds()[id]; if (!r) return; S = r; fixTee(S); loadDEM(); viewHole = S.cur; tab = S.ended ? 'card' : 'hole'; save(); requestWake(); render(); fitHole(true); loadWx(true); }
-function deleteRound(id) { const r = rawRounds(); if (!r[id] || !confirm(`Delete "${r[id].name}" permanently?`)) return; delete r[id]; try { localStorage.setItem(LS_ROUNDS, JSON.stringify(r)); } catch (e) {} if (S && S.id === id) S = null; render(); }
+function deleteRound(id) { const r = rawRounds(); if (!r[id] || !confirm(`Delete "${r[id].name}" permanently?`)) return; delete r[id]; try { localStorage.setItem(LS_ROUNDS, JSON.stringify(r)); } catch (e) {} if (S && S.id === id) { S = null; endLive(); } render(); }
 function reopenRound() { if (!S || !S.ended) return; S.ended = null; tab = 'hole'; viewHole = S.cur; save(); requestWake(); render(); fitHole(true); } // finished too early (mis-tap, scored 18 before playing it)
 function relOf(st, par) { // ± vs par for one hole; the single rule used by the hole screen, scorecard, totals, stats and the saved-round list
   if (!st) return null;
@@ -57,7 +57,7 @@ function relOf(st, par) { // ± vs par for one hole; the single rule used by the
   if (st.adj != null) return st.adj;                   // ± used with no shots logged
   return st.done ? 0 : null;
 }
-function roundSummary(r) { let rr = 0, thru = 0; (r.order || []).forEach(n => { const st = r.holes[n]; if (!st) return; const v = relOf(st, C.courses[r.course].holes[n - 1].par); if (v != null && (st.done || st.manual)) { rr += v; thru++; } }); return {rr, thru}; }
+function roundSummary(r) { let rr = 0, thru = 0; (r.order || []).forEach(n => { const st = r.holes[n]; if (!st) return; const v = relOf(st, C.courses[r.course].holes[n - 1].par); if (v != null && scored(st)) { rr += v; thru++; } }); return {rr, thru}; }
 function photoKey() { const k = clubOf(course()); return k === 'bc' ? LS_PHOTO : LS_PHOTO + '_' + k; } // pin-sheet photo per club
 function closeRings() { // bunkers and ponds arrive as rings that may lack the closing point: close those. Creek lines (ends far apart) stay open lines; hazardsFrom measures them as lines
   for (const cn in C.courses) for (const h of C.courses[cn].holes) for (const z of h.hz || []) {
@@ -358,7 +358,7 @@ window.bcNative = {
     else if (name === 'undo') { // last shot on that hole; or on the hole just left, when it has none and the advance was less than a minute ago (a tap right after auto-advance)
       const i = S.order.indexOf(hole), prev = i > 0 ? S.order[i - 1] : null, ps = prev ? S.holes[prev] : null;
       const st = hs(hole).shots.length || !ps || !(Date.now() - (ps.endTs || 0) < 60e3) ? hs(hole) : ps;
-      if (st.shots.length) { st.shots.pop(); st.manual = false; st.adj = null; save(); render(); }
+      if (st.shots.length) { dropShot(st, st.shots.length - 1); save(); render(); }
     }
   }
 };
@@ -449,7 +449,7 @@ function holeStats(r, n) { // auto from logged shots, overridable by taps
   const h = holeData(r, n), sh = st.shots.filter(s => !s.g || s.g.counts);
   const putts = st.putts != null ? st.putts : sh.filter(s => s.t === 'Putt').length;
   let gir = st.gir != null ? st.gir : null;
-  if (gir == null && sh.length) { const k = sh.findIndex(s => s.pos && (inside(s.pos, h.green) || polyNear(s.pos, h.green) < 2)); if (k >= 0) gir = (k + 1) <= h.par - 2; else if (st.done) gir = sh.length - putts <= h.par - 2 && putts > 0; }
+  if (gir == null && sh.length) { const k = sh.findIndex(s => s.pos && (inside(s.pos, h.green) || polyNear(s.pos, h.green) < 2)); if (k >= 0 && (k + 1 <= h.par - 2 || sh.slice(0, k).every(s => s.pos))) gir = (k + 1) <= h.par - 2; else if (st.done) gir = sh.length - putts <= h.par - 2 && putts > 0; }
   let fir = st.fir != null ? st.fir : null;
   if (fir == null && h.par >= 4 && sh[0] && sh[0].pos && (h.fw || []).length) {
     if (h.fw.some(f => inside(sh[0].pos, f))) fir = 'hit';
@@ -461,7 +461,7 @@ function setStat(n, k, v) { const st = hs(n); st[k] = (st[k] === v ? null : v); 
 function bumpPutts(d) { const st = hs(viewHole), cur = holeStats(S, viewHole).putts; st.putts = Math.max(0, cur + d); save(); render(); }
 function roundStats(r) {
   let fh = 0, ft = 0, gh = 0, gt = 0, putts = 0, ph = 0, rel = 0, thru = 0; const dist = {eagle: 0, birdie: 0, par: 0, bogey: 0, dbl: 0};
-  r.order.forEach(n => { const st = r.holes[n]; if (!st || !st.done) return; const s = holeStats(r, n), h = holeData(r, n);
+  r.order.forEach(n => { const st = r.holes[n]; if (!scored(st)) return; const s = holeStats(r, n), h = holeData(r, n);
     if (s.fir != null && h.par >= 4) { ft++; if (s.fir === 'hit') fh++; }
     if (s.gir != null) { gt++; if (s.gir) gh++; }
     if (st.putts != null || st.shots.some(x => !x.g || x.g.counts)) { putts += s.putts; ph++; } // a hole scored by number only has no putt count, not zero putts
@@ -472,7 +472,7 @@ function roundStats(r) {
 const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
 function relStr(r) { return r == null ? '—' : r === 0 ? 'E' : (r > 0 ? '+' + r : '−' + Math.abs(r)); }
 function relCls(r) { return r < 0 ? 'under' : r > 0 ? 'over' : ''; }
-function totals() { let r = 0, thru = 0, str = 0; S.order.forEach(n => { const v = rel(n); if (v != null && (S.holes[n].done || S.holes[n].manual)) { r += v; thru++; str += H(n).par + v; } }); return {r, thru, str}; }
+function totals() { let r = 0, thru = 0, str = 0; S.order.forEach(n => { const v = rel(n); if (v != null && scored(S.holes[n])) { r += v; thru++; str += H(n).par + v; } }); return {r, thru, str}; }
 // Each stroke tap = "I'm standing over the ball this shot left me" → s.pos is where that shot FINISHED.
 // A shot starts at the previous counted shot's finish (or the tee for stroke 1).
 function shotStart(n, idx) {
@@ -490,8 +490,9 @@ function shotType(n, idx) {
   if (h.par === 5 && prior === 1) return 'Second';
   return 'Approach';
 }
-function logShot(n, player, type, gimmick) {
-  const st = hs(n), pos = me(); st.manual = false; st.adj = null; // logged strokes take over from any ± override
+function dropOverride(st) { if (!(st.done && st.manual)) { st.manual = false; st.adj = null; } } // a score entered for a finished hole stays until the score itself is changed
+function logShot(n, player, type, gimmick, noPos) {
+  const st = hs(n), pos = noPos ? null : me(); if (!gimmick || gimmick.counts) dropOverride(st); // logged strokes take over from any ± override
   const s = {p: player, ts: Date.now(), pos: pos || null, t: type || null};
   if (gimmick) s.g = gimmick;
   if (!s.t && !gimmick) s.t = shotType(n, st.shots.length);
@@ -509,16 +510,43 @@ function shotDist(n, i) { // {txt} distance this shot travelled: start (tee / pr
   if (s.t === 'Putt') return Math.round(y * 3) + ' ft';
   return Math.round(y) + ' yd' + (i === st.shots.findIndex(x => !x.g || x.g.counts) ? ' from tee' : '');
 }
+/* Rules for closing a hole. A hole has a score once it is done, or once a ± was entered (manual). Nothing here books a score nobody entered. */
+function scored(st) { return !!st && (st.done || st.manual); }
+function unscored() { return S.order.filter(n => !scored(S.holes[n])); }
+function scoreAnswered(n) { if (S.pendingScore === n) S.pendingScore = null; if (pendingScore === n) pendingScore = null; } // no reminder or late prompt for a hole that has its score
+function closeHole(st) { st.done = true; if (!st.endTs) st.endTs = Date.now(); }
 function completeHole() {
+  if (S.ended) { tab = 'card'; render(); return; }
   const n = viewHole, st = hs(n);
-  st.done = true; st.endTs = st.endTs || Date.now(); if (!st.startTs) st.startTs = S.started; if (S.pendingScore === n) S.pendingScore = null;
-  if (!counted(st) && st.adj == null) st.adj = 0;
+  if (!counted(st) && st.adj == null && !st.done) { scorePrompt(n, true); return; } // nothing entered: ask, do not book a par
+  closeHole(st); scoreAnswered(n);
   if (n !== S.cur) { save(); render(); return; } // scoring a hole you browsed to: record it, but the round stays where it is
   const i = S.order.indexOf(n);
-  if (i === S.order.length - 1) { S.ended = Date.now(); save(); endLive(); tab = 'card'; render(); return; }
-  const nx = S.order[i + 1]; S.cur = nx; viewHole = nx; target = null; manualMe = null;
+  if (i === S.order.length - 1) { save(); if (unscored().length) { render(); askFinish(); } else finishRound(); return; }
+  const nx = S.order[i + 1]; S.cur = nx; viewHole = nx; target = null; manualMe = null; tapMode = 'target';
   const ns = hs(nx); if (!ns.startTs) ns.startTs = Date.now();
   save(); render(); fitHole(true);
+}
+
+/* ---------------- finishing ---------------- */
+let finishing = false; // the golfer went to score a missing hole from the finish sheet: bring the sheet back afterwards
+function askFinish() { // one sheet for "Finish round" and for completing the last hole: says what will count and what is missing
+  if (!S || S.ended) return;
+  const left = unscored(), part = left.filter(n => S.holes[n] && counted(S.holes[n])), none = left.filter(n => !part.includes(n)), t = totals();
+  const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+  modal(`<h3>Finish the round?</h3>
+    <div class="cap">${t.thru ? `${relStr(t.r)}, ${t.str} strokes through ${t.thru} hole${t.thru > 1 ? 's' : ''}. ` : ''}It stays saved on this phone and can be reopened.</div>
+    ${part.length ? `<p>${part.map(n => `Hole ${n} will count as ${counted(S.holes[n])}.`).join('<br>')}</p>` : ''}
+    ${none.length ? `<p><b>No score on hole${none.length > 1 ? 's' : ''} ${list(none)}.</b></p><button class="pri wide" onclick="scoreMissing(${none[0]})">Go to hole ${none[0]}</button>` : ''}
+    <button class="${none.length ? 'line' : 'pri'} wide" onclick="finishRound()">${none.length ? 'Finish anyway' : 'Finish round'}</button>
+    <button class="line wide" onclick="closeModal()">Keep playing</button>`);
+}
+function scoreMissing(n) { closeModal(); tab = 'hole'; goHole(n, false); scorePrompt(n, true); finishing = true; }
+function finishRound() {
+  if (!S || S.ended) return;
+  S.order.forEach(n => { const st = S.holes[n]; if (st && !st.done && (st.manual || counted(st))) closeHole(st); }); // logged strokes count
+  S.pendingScore = null; pendingScore = null; S.ended = Date.now(); target = null; manualMe = null; tapMode = 'target';
+  save(); endLive(); closeModal(); tab = 'card'; render(); // the final card, with Share and New round on it
 }
 
 /* ---------------- auto-advance + quick score prompt ---------------- */
@@ -532,28 +560,31 @@ function advanceFrom(prev) { // move to the next hole, then ask for the score of
   const ps = hs(prev);
   if (!ps.done) {
     pendingScore = prev; S.pendingScore = prev;
-    // strokes were logged: the hole counts from now on (the prompt can still correct it); "Later" must not drop it from the total
-    if (counted(ps)) { ps.done = true; if (!ps.endTs) ps.endTs = Date.now(); if (!ps.startTs) ps.startTs = S.started; }
+    // strokes or a ± were entered: the hole counts from now on (the prompt can still correct it); "Later" must not drop it from the total
+    if (counted(ps) || ps.manual) closeHole(ps);
   }
   save(); render(); if (wasViewing) fitHole(true);
   if (pendingScore && !$('#modal').innerHTML) scorePrompt(pendingScore);
 }
-function scorePrompt(n) {
-  pendingScore = null; const st = hs(n), h = H(n), c = counted(st), cur = rel(n); // S.pendingScore stays until a score is entered: "Later" leaves a reminder banner
-  const guess = c || (cur != null ? h.par + cur : h.par);
+function scorePrompt(n, fin) { // fin: opened by Complete / Gimme, so answering also closes the hole and moves on
+  const left = pendingScore === n; // opened because the round just moved on from n: offer the way back
+  pendingScore = null; finishing = false; const st = hs(n), h = H(n), c = counted(st), cur = rel(n); // S.pendingScore stays until a score is entered: "Later" leaves a reminder banner
+  const guess = cur != null ? h.par + cur : h.par;
   const lbl = r => r <= -2 ? 'Eagle' : r === -1 ? 'Birdie' : r === 0 ? 'Par' : r === 1 ? 'Bogey' : r === 2 ? 'Double' : '+' + r;
-  const opts = []; for (let k = Math.max(1, h.par - 2); k <= h.par + 3; k++) opts.push(k);
+  const opts = []; for (let k = Math.max(1, h.par - 2); k <= Math.max(h.par + 5, guess); k++) opts.push(k);
   modal(`<h3 style="margin:0 0 4px">Hole ${n} — what was your score?</h3>
     <div class="small mut">Par ${h.par}${c ? ' · ' + c + ' shot' + (c > 1 ? 's' : '') + ' logged' : ''}</div>
-    <div class="row" style="flex-wrap:wrap;margin:10px 0">${opts.map(k => `<button class="${k === guess ? 'pri' : ''}" style="flex:1 0 28%;padding:14px 4px;font-size:22px;font-weight:800" onclick="setHoleScore(${n},${k})">${k}<div style="font-size:11px;font-weight:600;opacity:.8">${lbl(k - h.par)}</div></button>`).join('')}</div>
-    <div class="row"><button onclick="closeModal()">Later</button><button onclick="goBackTo(${n})">↩ Still on ${n}</button></div>`);
+    <div class="row" style="flex-wrap:wrap;margin:10px 0">${opts.map(k => `<button class="${k === guess ? 'pri' : ''}" style="flex:1 0 28%;padding:14px 4px;font-size:22px;font-weight:800" onclick="setHoleScore(${n},${k},${!!fin})">${k}<div style="font-size:11px;font-weight:600;opacity:.8">${lbl(k - h.par)}</div></button>`).join('')}</div>
+    <div class="row"><button onclick="closeModal()">${fin ? 'Cancel' : 'Later'}</button>${left ? `<button onclick="goBackTo(${n})">↩ Still on ${n}</button>` : ''}</div>`);
 }
-function setHoleScore(n, k) {
-  if (S.pendingScore === n) S.pendingScore = null;
-  const st = hs(n), h = H(n);
+function setHoleScore(n, k, fin) {
+  scoreAnswered(n);
+  const st = hs(n), h = H(n), more = finishing;
   if (k === counted(st)) { st.manual = false; st.adj = null; } else { st.adj = k - h.par; st.manual = true; }
-  st.done = true; if (!st.endTs) st.endTs = Date.now(); if (!st.startTs) st.startTs = S.started;
-  save(); closeModal(); render();
+  closeHole(st);
+  save(); closeModal();
+  if (more) { viewHole = S.cur; tapMode = 'target'; render(); fitHole(true); askFinish(); } // back to the finish sheet, with this hole filled in
+  else if (fin && n === viewHole && n === S.cur) completeHole(); else render();
 }
 function goBackTo(n) { // advanced by mistake: undo what the advance wrote, so hole times and pace stay honest
   const nx = S.cur, ns = nx !== n ? S.holes[nx] : null;
@@ -627,8 +658,8 @@ function previewDictation() {
   const items = parseDictation($('#dictTxt').value, dictHole), st = hs(dictHole);
   let k = counted(st);
   $('#dictPrev').innerHTML = items.length ? items.map(it => it.g
-    ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(it.g.kind)} ${esc(it.g.note)} — ${it.p != null ? esc(S.players[it.p]) : 'team'}</span></div>`
-    : `<div class="shot"><span class="n">${++k}</span><span class="t">${esc(it.t || '(auto)')} — ${it.p != null ? esc(S.players[it.p]) : (S.mode === 'scramble' ? '<span class="warnTxt">who?</span>' : 'me')}</span></div>`).join('')
+    ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(it.g.kind)} ${esc(it.g.note)} — ${it.p != null ? esc(golfer(it.p)) : 'team'}</span></div>`
+    : `<div class="shot"><span class="n">${++k}</span><span class="t">${esc(it.t || '(auto)')} — ${it.p != null ? esc(golfer(it.p)) : (S.mode === 'scramble' ? '<span class="warnTxt">who?</span>' : 'me')}</span></div>`).join('')
     : '<div class="mut small">Nothing recognized yet. Use player names + drive / approach / chip / putt / mulligan / string.</div>';
 }
 function openDictateSheet(txt) {
@@ -643,25 +674,26 @@ function openDictateSheet(txt) {
 function applyDictation() {
   clearInterval(dictTimer); stopDictRec();
   const n = dictHole != null ? dictHole : viewHole, items = parseDictation($('#dictTxt').value, n);
-  items.forEach(it => logShot(n, it.p, it.t, it.g));
+  const last = items.reduce((a, it, i) => it.g ? a : i, -1);
+  items.forEach((it, i) => logShot(n, it.p, it.t, it.g, !it.g && i !== last)); // only the last stroke ended where you stand now
   closeModal();
 }
 
 /* ---------------- modal helpers ---------------- */
 function modal(html) { $('#modal').innerHTML = `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="sheet">${html}</div></div>`; }
-function closeModal() { $('#modal').innerHTML = ''; clearInterval(dictTimer); stopDictRec(); } // closing the dictation sheet also stops the mic
+function closeModal() { finishing = false; $('#modal').innerHTML = ''; if (C) renderBanner(); clearInterval(dictTimer); stopDictRec(); } // closing the dictation sheet also stops the mic
 function gimmickSheet() {
-  const pl = S.mode === 'scramble' ? `<label>Whose? (optional)</label><select id="gP"><option value="">Team</option>${S.players.map((p, i) => p ? `<option value="${i}">${esc(p)}</option>` : '').join('')}</select>` : '';
+  const pl = S.mode === 'scramble' ? `<label>Whose? (optional)</label><select id="gP"><option value="">Team</option>${team().map(i => `<option value="${i}">${esc(golfer(i))}</option>`).join('')}</select>` : '';
   modal(`<h3 style="margin:0 0 6px">Scramble gimmick — Hole ${viewHole}</h3>
     <div class="grid3">${['Mulligan', 'String', 'Throw', 'Kick', 'Re-tee', 'Other'].map(k => `<button class="gk" onclick="document.querySelectorAll('.gk').forEach(b=>b.classList.remove('on'));this.classList.add('on');window._gk='${k}'">${k}</button>`).join('')}</div>
     ${pl}<label>Note (e.g. "4 ft of string to tap in", "mulligan off the tee")</label><input id="gN">
     <label><input type="checkbox" id="gC" style="width:auto"> Counts as a stroke</label>
-    <div class="row" style="margin-top:10px"><button onclick="closeModal()">Cancel</button><button class="pri" onclick="addGimmick()">Add</button></div>`);
+    <div class="row" style="margin-top:10px"><button onclick="closeModal()">Cancel</button><button class="pri" onclick="addGimmick(${viewHole})">Add</button></div>`);
   window._gk = 'Mulligan'; document.querySelector('.gk').classList.add('on');
 }
-function addGimmick() {
+function addGimmick(n) {
   const p = $('#gP') && $('#gP').value !== '' ? +$('#gP').value : null;
-  logShot(viewHole, p, null, {kind: window._gk, note: $('#gN').value.trim(), counts: $('#gC').checked});
+  logShot(n, p, null, {kind: window._gk, note: $('#gN').value.trim(), counts: $('#gC').checked});
   closeModal();
 }
 
@@ -909,8 +941,12 @@ function renderBanner() {
   let html = '';
   if (saveErr) html += `<div class="banner" style="background:var(--bad);color:#fff"><span style="flex:1">⚠️ Phone storage is full — scores are NOT being saved. Delete old rounds or the pin photo.</span></div>`;
   if (bootErr) html += `<div class="banner"><span style="flex:1">${esc(bootErr)}</span><button class="sm" onclick="bootErr='';render()">✕</button></div>`;
+  if (!S && tab === 'hole') { // just finished (or the app was closed on the final card): one tap back to it
+    const r = Object.values(rounds()).filter(x => x.ended && Date.now() - x.ended < 12 * 3600e3).sort((a, b) => b.ended - a.ended)[0];
+    if (r) { const sm = roundSummary(r); html += `<div class="banner"><span style="flex:1">Finished today: ${sm.thru ? relStr(sm.rr) + ' thru ' + sm.thru : esc(r.name)}</span><button class="sm" onclick="resumeRound('${r.id}')">Open card</button></div>`; }
+  }
   if (S && S.started && !S.ended && !$('#modal').innerHTML) { // every hole already left behind with no score: the first one gets the reminder
-    const i = S.order.indexOf(S.cur), miss = S.order.slice(0, Math.max(0, i)).filter(n => { const st = S.holes[n]; return !st || (!st.done && !st.manual); });
+    const i = S.order.indexOf(S.cur), miss = S.order.slice(0, Math.max(0, i)).filter(n => { const st = S.holes[n]; return !scored(st); });
     if (miss.length) html += `<div class="banner"><span style="flex:1">Hole ${miss[0]} has no score yet${miss.length > 1 ? ' (+' + (miss.length - 1) + ' more)' : ''}</span><button class="sm" onclick="scorePrompt(${miss[0]})">Enter</button></div>`;
   }
   if (S && S.started && !S.ended && S.gpsHole && S.gpsHole !== S.cur && !(S.holes[S.gpsHole] || {}).done && gps && onCourse(gps.p)) {
@@ -918,7 +954,19 @@ function renderBanner() {
   }
   $('#banner').innerHTML = html;
 }
-function goHole(n, makeCur) { if (n !== viewHole) manualMe = null; viewHole = n; target = null; if (makeCur && S) { S.cur = n; const st = hs(n); if (!st.startTs) st.startTs = Date.now(); save(); } render(); fitHole(true); }
+function goHole(n, makeCur) {
+  if (n !== viewHole) { manualMe = null; tapMode = 'target'; } // an armed Set pin / Me must not land on another hole
+  viewHole = n; target = null;
+  if (makeCur && S) {
+    const pv = S.cur, ps = S.holes[pv];
+    if (!S.preview && !S.ended && S.order.indexOf(n) > S.order.indexOf(pv) && ps && !ps.done && (ps.manual || counted(ps))) { // moving FORWARD off a hole with strokes: it counts, and the prompt can correct it
+      closeHole(ps); if (!ps.manual) { pendingScore = pv; S.pendingScore = pv; }
+    }
+    S.cur = n; const st = hs(n); if (!st.startTs) st.startTs = Date.now(); save();
+  }
+  render(); fitHole(true);
+  if (makeCur && pendingScore && !$('#modal').innerHTML) scorePrompt(pendingScore);
+}
 function stepHole(d) { const ord = S ? S.order : [...Array(18)].map((_, i) => i + 1); const i = ord.indexOf(viewHole); goHole(ord[(i + d + 18) % 18], false); }
 
 function liveHtml(part) {
@@ -979,12 +1027,12 @@ function renderHole() {
   const r = rel(n);
   const order = S.order, idx = order.indexOf(n);
   const players = S.mode === 'scramble'
-    ? `<div class="mut small" style="margin-top:4px">Whose shot did the team use? (stroke ${counted(st) + 1})</div><div class="players">${S.players.map((p, i) => p ? `<button onclick="logShot(${n},${i})">${esc(p)}</button>` : '').join('')}</div>`
+    ? `<div class="mut small" style="margin-top:4px">Whose shot did the team use? (stroke ${counted(st) + 1})</div><div class="players">${team().map(i => `<button onclick="logShot(${n},${i})">${esc(golfer(i))}</button>`).join('')}</div>`
     : `<div class="players"><button onclick="logShot(${n},null)">+ Shot (${counted(st) + 1})</button><button onclick="logShot(${n},null,null,{kind:'Penalty',note:'',counts:true})">+ Penalty</button></div>`;
   const shots = st.shots.map((s, i) => {
     const k = st.shots.slice(0, i + 1).filter(x => !x.g || x.g.counts).length, dd = shotDist(n, i);
-    return s.g ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(s.g.kind)}${s.g.note ? ' — ' + esc(s.g.note) : ''}${s.p != null && S.players[s.p] ? ' · ' + esc(S.players[s.p]) : ''}${s.g.counts ? ' <b>(+1 stroke)</b>' : ''}</span><button class="x" onclick="delShot(${n},${i})">✕</button></div>`
-      : `<div class="shot"><span class="n">${k}</span><span class="t"><select style="width:auto;padding:2px 4px" onchange="hs(${n}).shots[${i}].t=this.value;save()">${['Drive', 'Tee shot', 'Second', 'Approach', 'Chip', 'Putt'].map(o => `<option ${o === s.t ? 'selected' : ''}>${o}</option>`).join('')}</select> ${s.gimme ? '<b class="warnTxt">Gimme</b> (no one)' : S.mode === 'scramble' ? '— <b>' + esc(s.p != null ? S.players[s.p] : 'Team') + '</b>' : ''}${dd ? ' · <b style="color:var(--acc)">' + dd + '</b>' : ''}</span><button class="x" onclick="delShot(${n},${i})">✕</button></div>`;
+    return s.g ? `<div class="shot"><span class="n g">G</span><span class="t">${esc(s.g.kind)}${s.g.note ? ' — ' + esc(s.g.note) : ''}${s.p != null && S.mode === 'scramble' ? ' · ' + esc(golfer(s.p)) : ''}${s.g.counts ? ' <b>(+1 stroke)</b>' : ''}</span><button class="x" onclick="delShot(${n},${i})">✕</button></div>`
+      : `<div class="shot"><span class="n">${k}</span><span class="t"><select style="width:auto;padding:2px 4px" onchange="hs(${n}).shots[${i}].t=this.value;save()">${['Drive', 'Tee shot', 'Second', 'Approach', 'Chip', 'Putt'].map(o => `<option ${o === s.t ? 'selected' : ''}>${o}</option>`).join('')}</select> ${s.gimme ? '<b class="warnTxt">Gimme</b> (no one)' : S.mode === 'scramble' ? `<select style="width:auto;padding:2px 4px" onchange="hs(${n}).shots[${i}].p=this.value===''?null:+this.value;save()"><option value="">Team</option>${S.players.map((p, j) => team().includes(j) || s.p === j ? `<option value="${j}" ${s.p === j ? 'selected' : ''}>${esc(golfer(j))}</option>` : '').join('')}</select>` : ''}${dd ? ' · <b style="color:var(--acc)">' + dd + '</b>' : ''}</span><button class="x" onclick="delShot(${n},${i})">✕</button></div>`;
   }).join('');
   const topHtml = `
   <div class="holebar"><button onclick="stepHole(-1)">◀</button>
@@ -994,7 +1042,7 @@ function renderHole() {
   const bodyHtml = `
   <div class="tapmodes"><button class="sm ${tapMode === 'target' ? 'on' : ''}" onclick="tapMode='target';render()">🎯 Target</button><button class="sm ${tapMode === 'pin' ? 'on' : ''}" onclick="tapMode='pin';render()">⛳ Set pin</button><button class="sm ${tapMode === 'me' ? 'on' : ''}" onclick="if(manualMe){manualMe=null;tapMode='target'}else tapMode='me';render()">📍 ${manualMe ? 'Use GPS' : 'Me'}</button><button class="sm" onclick="fitHole(true)">⤢</button><button class="sm ${holeUp ? 'on' : ''}" onclick="toggleHoleUp()" title="Hole-up map">⬆︎</button><button class="sm" onclick="flyover()" title="Flyover">🎬</button></div>
   <div id="live">${(lastLiveHtml = liveHtml())}</div>
-  ${S.preview ? `<div class="card"><b>Preview mode</b> — browsing holes only.<button class="pri" style="width:100%;margin-top:8px" onclick="S=null;render()">◀ Back to round setup</button></div>` : `<div class="card">
+  ${S.preview ? `<div class="card"><b>Preview mode</b> — browsing holes only.<button class="pri" style="width:100%;margin-top:8px" onclick="endPreview()">◀ Back to round setup</button></div>` : `<div class="card">
     <div class="row"><b style="flex:2">${S.mode === 'scramble' ? '👥 Team shots' : 'Shots'} · Hole ${n}</b><button class="sm" onclick="startDictation()">🎙 Dictate</button>${S.mode === 'scramble' ? '<button class="sm" onclick="gimmickSheet()">🎲 Gimmick</button>' : ''}</div>
     ${players}
     <div style="margin-top:8px">${shots || '<div class="mut small">No shots yet. After each shot, walk or drive to the ball you are playing next, then tap whose shot it was — the distance is measured from the tee or the last ball.</div>'}</div>
@@ -1007,7 +1055,7 @@ function renderHole() {
         <div class="row" style="margin-bottom:6px"><span style="flex:0 0 74px">Green in reg</span>${b(s.gir === true, '✓ Yes', `setStat(${n},'gir',true)`)}${b(s.gir === false, '✗ No', `setStat(${n},'gir',false)`)}</div>
         <div class="row"><span style="flex:0 0 74px">Putts</span><button class="sm" onclick="bumpPutts(-1)">−</button><b style="text-align:center;font-size:22px">${s.putts}</b><button class="sm" onclick="bumpPutts(1)">+</button></div>
         <div class="small mut" style="margin-top:4px">Filled in automatically from your shots — tap to correct.</div></div>`; })()}
-    <button style="width:100%;margin-top:10px;padding:12px;background:#3a3216;color:var(--warn);font-weight:700" onclick="gimme()">👌 Gimme — add the final stroke &amp; close hole ${n}</button>
+    <button style="width:100%;margin-top:10px;padding:12px;background:#3a3216;color:var(--warn);font-weight:700" onclick="gimme()">👌 ${gimmeLabel(n, st)}</button>
     <button class="pri" style="width:100%;margin-top:8px;padding:14px" onclick="completeHole()">${st.done ? '✓ Completed — save & next' : 'Complete hole ' + n + (idx === order.length - 1 ? ' (finish round)' : '')}</button>
   </div>`}
   <div style="height:20px"></div>`;
@@ -1020,19 +1068,33 @@ function renderHole() {
   drawMap();
   if (fresh) setTimeout(() => { if (map) { map.invalidateSize(); fitHole(true); } }, 80);
 }
-function bump(d) { const n = viewHole, st = hs(n); const base = rel(n) != null ? rel(n) : 0; st.adj = base + d; st.manual = true; if (S.pendingScore === n) S.pendingScore = null; save(); render(); }
-function delShot(n, i) { const st = hs(n); st.shots.splice(i, 1); st.manual = false; st.adj = null; save(); render(); } // no stale ± left behind to show as a score
+function bump(d) {
+  const n = viewHole, st = hs(n), base = rel(n) != null ? rel(n) : 0;
+  st.adj = Math.max(1 - H(n).par, base + d); st.manual = true; scoreAnswered(n);
+  if (S.order.indexOf(n) < S.order.indexOf(S.cur)) closeHole(st); // a hole already left behind: this is its score
+  save(); render();
+}
+function dropShot(st, i) { // take entry i out; a hole whose last stroke is gone has no score any more, unless one was entered by hand
+  const x = st.shots.splice(i, 1)[0];
+  if (!x.g || x.g.counts) { dropOverride(st); if (!counted(st) && !st.manual) { st.done = false; st.adj = null; } }
+}
+function delShot(n, i) { if (!hs(n).shots[i] || !confirm('Delete this shot?')) return; dropShot(hs(n), i); save(); render(); }
 function gimme() { // counted stroke, credited to no one, then close the hole
-  const n = viewHole, st = hs(n); st.manual = false;
+  const n = viewHole, st = hs(n); if (S.ended) return;
+  if (st.manual && st.adj != null) { completeHole(); return; } // the score was entered with ± or the prompt: it is final, just close the hole
+  if (!counted(st)) { scorePrompt(n, true); return; } // nothing logged: ask, do not record a 1
+  if (st.done && !confirm(`Hole ${n} is already finished with ${counted(st)}. Add one more stroke?`)) return;
   st.shots.push({p: null, ts: Date.now(), pos: me() || null, t: 'Putt', gimme: true});
   save(); completeHole();
 }
+function gimmeLabel(n, st) { return st.manual && st.adj != null ? `Gimme — close hole ${n} with your ${H(n).par + st.adj}` : !counted(st) ? `Gimme — enter the score for hole ${n}` : st.done ? `Gimme — add a stroke to finished hole ${n}` : `Gimme — add the final stroke &amp; close hole ${n}`; }
 
 function startGrid(action, sel) {
   return `<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px">${[...Array(18)].map((_, i) => `<button class="sm ${sel === i + 1 ? 'on' : ''}" style="padding:10px 0" onclick="${action.replace('N', i + 1)}">${i + 1}</button>`).join('')}</div>`;
 }
 function setStart(n) { // change starting hole before play (keeps everything already logged)
   if (Object.values(S.holes).some(h => h.done)) { render(); return; } // rotating the order mid-round would skip holes
+  const was = S.holes[S.cur]; if (was && S.cur !== n && !was.shots.length) delete was.startTs;
   const order = []; for (let i = 0; i < 18; i++) order.push(((n - 1 + i) % 18) + 1);
   S.order = order;
   if (!Object.values(S.holes).some(h => h.done)) { S.cur = n; viewHole = n; const st = hs(n); st.startTs = st.startTs || Date.now(); }
@@ -1073,19 +1135,21 @@ function startRound() {
   const players = pref.mode === 'scramble' ? pref.players.map(p => (p || '').trim()) : ['Me'];
   if (pref.mode === 'scramble' && !players.some(p => p)) { players[0] = 'Golfer 1'; players[1] = 'Golfer 2'; players[2] = 'Golfer 3'; players[3] = 'Golfer 4'; }
   S = {id: 'r' + Date.now(), name: (pref.roundName || '').trim() || defaultName(), course: pref.course, tee: validTee(pref.course, pref.tee), mode: pref.mode, players, order, started: Date.now(), cur: order[0], holes: {}};
+  pinsFromPreview(); prevPins = null;
   pref.roundName = ''; savePref();
   manualMe = null; gpsCand = null; pendingScore = null; target = null;
   hs(order[0]).startTs = S.started; viewHole = order[0]; tab = 'hole'; save(); requestWake(); render(); loadWx(true);
 }
+let prevPins = null; // pins set in preview wait here for Start round (same course, same day)
+function endPreview() { const pins = {}; Object.keys(S.holes).forEach(n => { if (S.holes[n].pin) pins[n] = S.holes[n].pin; }); prevPins = {course: S.course, ts: Date.now(), pins}; S = null; render(); }
+function pinsFromPreview() { if (prevPins && prevPins.course === S.course && Date.now() - prevPins.ts < 12 * 3600e3) Object.keys(prevPins.pins).forEach(n => { hs(+n).pin = prevPins.pins[n]; }); }
 function previewCourse() {
   S = {course: pref.course, tee: validTee(pref.course, pref.tee), mode: pref.mode, players: pref.mode === 'scramble' ? pref.players : ['Me'], order: [...Array(18)].map((_, i) => i + 1), started: null, cur: 1, holes: {}, preview: true};
+  pinsFromPreview();
   viewHole = 1; render();
 }
-function endRound() {
-  if (!confirm('Finish this round? It stays saved on this phone — you can reopen it from the round list.')) return;
-  const cs = S.holes[S.cur]; if (cs && !cs.done && counted(cs)) { cs.done = true; cs.endTs = Date.now(); if (!cs.startTs) cs.startTs = S.started; } // strokes on the last hole count
-  S.ended = S.ended || Date.now(); save(); endLive(); S = null; manualMe = null; gpsCand = null; pendingScore = null; try { localStorage.removeItem(LS_KEY); } catch (e) {} tab = 'hole'; render();
-}
+function endRound() { askFinish(); }
+function leaveRound() { S = null; target = null; manualMe = null; tapMode = 'target'; gpsCand = null; pendingScore = null; try { localStorage.removeItem(LS_KEY); } catch (e) {} tab = 'hole'; render(); }
 
 let cardSel = {tee: null, hole: null};
 function toggleSel(k, v) { cardSel[k] = cardSel[k] === v ? null : v; render(); }
@@ -1115,26 +1179,42 @@ function renderStaticCard() {
   <div class="card" style="padding:6px">${scorecardTable(cn, cardSel.tee, cardSel.hole, true)}</div>
   <div class="card small">${esc(cr.blurb)}</div>`;
 }
+function setMode(m) { // change format mid-round; every shot and score stays
+  S.mode = m;
+  if (m === 'scramble' && S.players.length < 4) { const nm = pref.players.map(p => (p || '').trim()); S.players = nm.some(p => p) ? nm : ['Golfer 1', 'Golfer 2', 'Golfer 3', 'Golfer 4']; }
+  save(); render();
+}
+function golfer(i) { return ((S.players[i] || '') + '').trim() || 'Golfer ' + (i + 1); } // never a blank label, also for a name emptied mid-round
+function team() { const a = S.players.map((p, i) => i), named = a.filter(i => (S.players[i] || '').trim()); return named.length ? named : a; } // golfers with a button; all names blank = everyone, or no stroke could be logged
+let setOpen = false; // the settings card stays open while you change things in it
+function roundSettings() {
+  return `<details class="card" id="roundSet" ${setOpen ? 'open' : ''} ontoggle="setOpen=this.open"><summary><b>Round settings</b> <span class="cap">Fix the tees, format or names. Scores stay.</span></summary>
+    <div class="fl">Tees</div><div class="tees">${teesOf(S.course).map(t => `<button class="${t === S.tee ? 'on' : ''}" onclick="S.tee='${t}';save();render()"><span><i class="sw8" style="background:${TEE_COL[t]}"></i>${t}</span><small>${C.courses[S.course].holes.reduce((a, h) => a + h.yds[t], 0)} yds</small></button>`).join('')}</div>
+    <div class="fl">Format</div><div class="segs">${[['scramble', 'Scramble (4)'], ['solo', 'Just me']].map(([k, v]) => `<button class="${S.mode === k ? 'on' : ''}" onclick="setMode('${k}')">${v}</button>`).join('')}</div>
+    ${S.mode === 'scramble' ? `<div class="fl">Team</div><div class="two2">${[0, 1, 2, 3].map(i => `<input aria-label="Golfer ${i + 1}" placeholder="Golfer ${i + 1}" value="${esc(S.players[i] || '')}" oninput="S.players[${i}]=this.value;save()" onchange="S.players[${i}]=this.value.trim();save()">`).join('')}</div>` : ''}</details>`;
+}
 function renderCard() {
   if (!S || S.preview || !S.started) { renderStaticCard(); return; }
   const t = totals();
   const half = (a, b, lab) => {
     let pr = 0, yd = 0, sc = 0, has = false, rows = '';
-    for (let n = a; n <= b; n++) { const h = H(n), r = rel(n); pr += h.par; yd += h.yds[S.tee]; if (r != null && (S.holes[n].done || S.holes[n].manual)) { sc += h.par + r; has = true; }
-      const cu = n === S.cur && !S.ended ? ' class="curRow"' : ''; rows += `<tr${cu} onclick="tab='hole';goHole(${n},false)"><td><b>${n}</b></td><td>${h.par}</td><td>${h.hcp}</td><td>${h.yds[S.tee]}</td><td class="${relCls(r)}"><b>${r != null ? h.par + r : ''}</b></td><td class="${relCls(r)}">${r != null ? relStr(r) : ''}</td><td>${fmtDur(holeTime(n))}</td></tr>`; }
+    for (let n = a; n <= b; n++) { const h = H(n), sh = S.holes[n], r = scored(sh) ? rel(n) : null, open = !scored(sh) && sh ? counted(sh) : 0; pr += h.par; yd += h.yds[S.tee]; if (r != null) { sc += h.par + r; has = true; }
+      const cu = n === S.cur && !S.ended ? ' class="curRow"' : ''; rows += `<tr${cu} onclick="tab='hole';goHole(${n},false)"><td><b>${n}</b></td><td>${h.par}</td><td>${h.hcp}</td><td>${h.yds[S.tee]}</td><td class="${relCls(r)}"><b>${r != null ? h.par + r : open ? `<span class="mut">${open}…</span>` : ''}</b></td><td class="${relCls(r)}">${r != null ? relStr(r) : ''}</td><td>${fmtDur(holeTime(n))}</td></tr>`; }
     return rows + `<tr><th>${lab}</th><th>${pr}</th><th></th><th>${yd}</th><th>${has ? sc : ''}</th><th></th><th></th></tr>`;
   };
   let use = '';
   if (S.mode === 'scramble') {
     const stats = S.players.map(() => ({all: 0, Drive: 0, Approach: 0, Chip: 0, Putt: 0, g: 0}));
     let team = 0, gims = [];
-    Object.entries(S.holes).forEach(([n, st]) => st.shots.forEach(s => { if (s.g) { gims.push(`#${n} ${s.g.kind}${s.g.note ? ' (' + s.g.note + ')' : ''}${s.p != null ? ' · ' + S.players[s.p] : ''}`); if (s.p != null) stats[s.p].g++; return; } if (s.p == null) { team++; return; } const k = s.t === 'Tee shot' ? 'Drive' : s.t === 'Second' ? 'Approach' : s.t; stats[s.p].all++; if (stats[s.p][k] != null) stats[s.p][k]++; }));
-    use = `<div class="card"><b>Shots used by golfer</b><table><tr><th class="l">Golfer</th><th>Total</th><th>Tee</th><th>Appr</th><th>Chip</th><th>Putt</th><th>Gim</th></tr>${S.players.map((p, i) => p ? `<tr><td class="l">${esc(p)}</td><td><b>${stats[i].all}</b></td><td>${stats[i].Drive}</td><td>${stats[i].Approach}</td><td>${stats[i].Chip}</td><td>${stats[i].Putt}</td><td>${stats[i].g}</td></tr>` : '').join('')}</table>
+    Object.entries(S.holes).forEach(([n, st]) => st.shots.forEach(s => { if (s.g) { gims.push(`#${n} ${s.g.kind}${s.g.note ? ' (' + s.g.note + ')' : ''}${s.p != null ? ' · ' + golfer(s.p) : ''}`); if (s.p != null) stats[s.p].g++; return; } if (s.p == null) { team++; return; } const k = s.t === 'Tee shot' ? 'Drive' : s.t === 'Second' ? 'Approach' : s.t; stats[s.p].all++; if (stats[s.p][k] != null) stats[s.p][k]++; }));
+    use = `<div class="card"><b>Shots used by golfer</b><table><tr><th class="l">Golfer</th><th>Total</th><th>Tee</th><th>Appr</th><th>Chip</th><th>Putt</th><th>Gim</th></tr>${S.players.map((p, i) => team().includes(i) || stats[i].all || stats[i].g ? `<tr><td class="l">${esc(golfer(i))}</td><td><b>${stats[i].all}</b></td><td>${stats[i].Drive}</td><td>${stats[i].Approach}</td><td>${stats[i].Chip}</td><td>${stats[i].Putt}</td><td>${stats[i].g}</td></tr>` : '').join('')}${team ? `<tr><td class="l mut">Team / not set</td><td><b>${team}</b></td><td></td><td></td><td></td><td></td><td></td></tr>` : ''}</table>
       ${gims.length ? `<div class="small" style="margin-top:8px"><b>Gimmicks used (${gims.length}):</b><br>${gims.map(esc).join('<br>')}</div>` : ''}</div>`;
   }
   const pi = paceInfo();
   $('#main').innerHTML = `<div class="card"><input value="${esc(S.name || '')}" placeholder="Round name" oninput="S.name=this.value;save();renderHeader()" style="font-weight:700;margin-bottom:8px"><div class="row"><div><div class="mut small">${S.course} · ${S.tee} · ${S.mode === 'scramble' ? 'Scramble' : 'Solo'}</div><div style="font-size:28px;font-weight:800" class="${relCls(t.r)}">${t.thru ? relStr(t.r) : 'E'} <span class="small mut">${t.thru ? t.str + ' strokes thru ' + t.thru : ''}</span></div></div></div>
     <div class="small mut">Started ${fmtClock(S.started)}${S.ended ? ' · finished ' + fmtClock(S.ended) : ''} · elapsed ${fmtDur((S.ended || Date.now()) - (S.started || Date.now()))}${pi && pi.done ? ` · pace target 4:12 → ${pi.diff > 0 ? pi.diff + ' min behind' : Math.abs(pi.diff) + ' min ahead'}` : ''}</div></div>
+  <div class="card row"><button onclick="shareCard()">📤 Share card</button>${S.ended ? `<button onclick="reopenRound()">↩ Reopen round</button><button class="pri" onclick="leaveRound()">New round</button>` : `<button onclick="endRound()" style="background:#5a2620">Finish round</button>`}</div>
+  ${S.ended ? '' : roundSettings()}
   <div class="card" style="padding:6px"><table><tr><th>#</th><th>Par</th><th>Hcp</th><th>Yds</th><th>Score</th><th>±</th><th>Time</th></tr>${half(1, 9, 'Out')}${half(10, 18, 'In')}</table>
     <div class="small mut" style="padding:6px">Hole time uses GPS arrival → departure when available, otherwise start → "Complete hole". Tap a row to open that hole.</div></div>
   ${(() => { const s = roundStats(S); if (!s.thru) return '';
@@ -1145,13 +1225,12 @@ function renderCard() {
       ${past.length ? `<div style="margin-top:10px"><b>Trend — last ${past.length} round${past.length > 1 ? 's' : ''}</b><table style="margin-top:4px"><tr><th class="l">Date</th><th>Score</th><th>FIR</th><th>GIR</th><th>Putts/18</th></tr>${past.map(x => `<tr><td class="l">${new Date(x.r.started).toLocaleDateString([], {month: 'short', day: 'numeric'})}</td><td class="${relCls(x.s.rel)}">${relStr(x.s.rel)} <span class="mut small">(${x.s.thru})</span></td><td>${pct(x.s.fh, x.s.ft)}</td><td>${pct(x.s.gh, x.s.gt)}</td><td>${(x.s.putts / Math.max(1, x.s.ph) * 18).toFixed(0)}</td></tr>`).join('')}</table></div>` : ''}</div>`; })()}
   ${use}
   <div class="card" style="padding:6px"><div class="small mut" style="padding:4px 6px">All tees — your hole (${S.cur}) and tee (${S.tee}) highlighted</div>${scorecardTable(S.course, S.tee, S.ended ? null : S.cur, false)}</div>
-  ${S.ended || Object.values(S.holes).some(x => x.done) ? '' : `<div class="card"><b>Starting hole</b> <span class="small mut">(shotgun) — currently #${S.order[0]}; can be changed until the first hole is scored</span>${startGrid('setStart(N)', S.order[0])}</div>`}
-  <div class="card row"><button onclick="shareCard()">📤 Share card</button>${S.ended ? `<button onclick="reopenRound()">↩ Reopen round</button>` : `<button onclick="endRound()" style="background:#5a2620">Finish round</button>`}</div>`;
+  ${S.ended || Object.values(S.holes).some(x => x.done) ? '' : `<div class="card"><b>Starting hole</b> <span class="small mut">(shotgun) — currently #${S.order[0]}; can be changed until the first hole is scored</span>${startGrid('setStart(N)', S.order[0])}</div>`}`;
 }
 function shareCard() {
   const t = totals();
-  let s = `${club().short} ${S.course} (${S.tee}) — ${S.mode === 'scramble' ? 'Scramble: ' + S.players.filter(Boolean).join(', ') : 'Solo'}\n${relStr(t.r)} (${t.str}) thru ${t.thru}\n`;
-  S.order.forEach(n => { const r = rel(n); if (r != null) s += `#${n} par ${H(n).par}: ${H(n).par + r} (${relStr(r)})  ${fmtDur(holeTime(n))}\n`; });
+  let s = `${club().short} ${S.course} (${S.tee}) — ${S.mode === 'scramble' ? 'Scramble: ' + team().map(golfer).join(', ') : 'Solo'}\n${relStr(t.r)} (${t.str}) thru ${t.thru}\n`;
+  S.order.forEach(n => { const r = rel(n); if (r != null && scored(S.holes[n])) s += `#${n} par ${H(n).par}: ${H(n).par + r} (${relStr(r)})  ${fmtDur(holeTime(n))}\n`; });
   if (navigator.share) navigator.share({text: s}).catch(() => {}); else { if (navigator.clipboard) navigator.clipboard.writeText(s).then(() => alert('Copied to clipboard'), () => alert(s)); else alert(s); }
 }
 
