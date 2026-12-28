@@ -1,8 +1,9 @@
 import Foundation
 import Security
 
-// A random key made on this phone the first time the app runs, kept in the Keychain.
-// The Gym Log site pairs with the first new key it sees while pairing is open, then only answers this phone.
+// A random key made on this device the first time the app runs, kept in its Keychain (never synced to his other devices).
+// The site paired with the first key it saw while pairing was open: his iPhone. Every later device, such as the iPad,
+// is let in when he types the 6-digit code that a paired device shows under Devices.
 enum DeviceKey {
     private static let account = "gymlog.devicekey"
     static var value: String {

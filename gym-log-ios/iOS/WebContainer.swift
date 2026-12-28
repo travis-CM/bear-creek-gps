@@ -32,7 +32,7 @@ struct WebContainer: UIViewRepresentable {
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.revive),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
         HealthSync.shared.webView = wv
-        // The site only answers the phone it paired with (see DeviceKey.swift).
+        // The site only answers devices he has paired (see DeviceKey.swift). A new one shows a box for the 6-digit code from a device that is already in.
         let props: [HTTPCookiePropertyKey: Any] = [.domain: WebContainer.host, .path: "/", .name: "gymkey",
             .value: DeviceKey.value, .secure: "TRUE", .expires: Date().addingTimeInterval(60*60*24*3650)]
         if let c = HTTPCookie(properties: props) {
@@ -49,9 +49,11 @@ struct WebContainer: UIViewRepresentable {
         private var dead = false      // iOS closed the page while the app was in the background
 
         // Pull down: fetch what's new without reloading the page, so nothing on screen jumps or gets lost.
+        // gymLive.poke (when the page has it) also tells Home, Food, Week and Piper to refresh.
         @objc func pull(_ sender: UIRefreshControl) {
             guard let wv = webView else { sender.endRefreshing(); return }
-            wv.evaluateJavaScript("typeof loadSets === 'function' ? (loadSets(), loadBody(), true) : false") { result, _ in
+            let js = "typeof loadSets === 'function' ? (loadSets(), loadBody(), (window.gymLive && typeof window.gymLive.poke === 'function' ? void window.gymLive.poke() : 0), true) : false"
+            wv.evaluateJavaScript(js) { result, _ in
                 if (result as? Bool) != true { wv.reload() }
                 sender.endRefreshing()
             }
