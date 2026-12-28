@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import UIKit
 import WebKit
 
 // Apple Health link. Writes Gym Log's food, water, weigh-ins and workouts to Health so other apps (like Crunch) can read them,
@@ -40,6 +41,10 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
     }
 
     private func start() {
+        // Only the iPhone talks to Apple Health. An iPad has its own copy of Health and no record of what the phone already wrote,
+        // so it would write his food, water and workouts a second time and could send up emptier sleep and pulse numbers.
+        // On the iPad the app shows what the phone sent to the log.
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         guard HKHealthStore.isHealthDataAvailable() else { return }
         if running { again = true; return }
         running = true
