@@ -4,7 +4,7 @@ import UIKit
 import WebKit
 
 // Apple Health link. Writes Gym Log's food, water, weigh-ins and workouts to Health so other apps (like Crunch) can read them,
-// and reads what the Apple Watch or other apps put in Health (active calories, workouts, weight, sleep, HRV, resting pulse) to show in Gym Log.
+// and reads what the Apple Watch or other apps put in Health (active calories, workouts, weight, sleep, HRV, heart rate, resting pulse) to show in Gym Log.
 // Every sample carries a Gym Log sync identifier, and what was written is remembered on the phone, so nothing is written twice.
 final class HealthSync: NSObject, WKScriptMessageHandler {
     static let shared = HealthSync()
@@ -23,7 +23,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
     }
     private var readTypes: Set<HKObjectType> {
         [q(.activeEnergyBurned), q(.bodyMass), HKObjectType.workoutType(), q(.dietaryEnergyConsumed), q(.dietaryProtein),
-         q(.heartRateVariabilitySDNN), q(.restingHeartRate), HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
+         q(.heartRateVariabilitySDNN), q(.restingHeartRate), q(.heartRate), HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
     }
 
     // The page pings "sync" after you save food or a set.
@@ -320,9 +320,69 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
 
     // MARK: - Sleep, HRV and resting pulse to Forty
 
+    // Each day also goes up in two halves, because a reading first thing in the morning says more than one after coffee, a pre-workout or training.
+    // The halves are sent as they are: how much more an early one counts is decided on the server (web/src/morning.js).
+    // A reading before 8:00:00 AM US Central is early, one at 8:00:00 or later is late. It goes by the hour on the clock, so it holds on the two days a year the clocks change.
+    private static let earlyHour = 8
+    private func isEarly(_ t: Date) -> Bool { cal.component(.hour, from: t) < HealthSync.earlyHour }
+
+    private struct Halves { var early: [Double] = []; var late: [Double] = [] }
+
+    // One resting pulse out of many still readings: the 25th percentile, and only from 5 readings up.
+    // Resting pulse means the low end of his pulse while at rest (Apple describes its own figure that way), so the median is too high: it follows every coffee and hour at the desk.
+    // The single lowest reading is too low, and one bad reading would set it. With 5 readings this is the second lowest, so no one reading decides it.
+    // Both halves use the same rule, so they can be set against each other.
+    private static let minStill = 5
+    private static func resting(_ list: [Double]) -> Double? {
+        guard list.count >= minStill else { return nil }
+        let s = list.sorted()
+        let at = 0.25 * Double(s.count - 1)
+        let i = Int(at)
+        let next = min(i + 1, s.count - 1)
+        return s[i] + (s[next] - s[i]) * (at - Double(i))
+    }
+    private static func mean(_ list: [Double]) -> Double? { list.isEmpty ? nil : list.reduce(0.0, +) / Double(list.count) }
+
+    // Adds a measure's halves to a day: hrvEarly, hrvEarlyN (how many readings), hrvLate, hrvLateN. A half with no figure is left out.
+    private func add(_ halves: Halves, as key: String, to row: inout [String: Any], figure: ([Double]) -> Double?) {
+        if let v = figure(halves.early) { row[key + "Early"] = (v * 10).rounded() / 10; row[key + "EarlyN"] = halves.early.count }
+        if let v = figure(halves.late) { row[key + "Late"] = (v * 10).rounded() / 10; row[key + "LateN"] = halves.late.count }
+    }
+
+    // Pulse readings taken at rest, by day. Health does the sorting out: only readings marked sedentary come back, which Apple Watch sets when he has been still for at least 5 minutes.
+    // Readings with no mark (some apps, or when the watch can't tell) are left out. Still is not the same as rested: Apple warns that sitting down after a hard workout counts as sedentary
+    // with the pulse still high. So anything inside a workout, or in the hour after one, is left out too.
+    // Health never says a permission was refused; it just returns nothing, and the day then goes up with Apple's own figure alone.
+    private func stillPulse(from: Date, to: Date) async -> [String: Halves] {
+        let still = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyHeartRateMotionContext, operatorType: .equalTo,
+                                                value: NSNumber(value: HKHeartRateMotionContext.sedentary.rawValue))
+        let span = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+        let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [span, still])
+        guard let list = try? await samples(of: q(.heartRate), predicate: pred, limit: HKObjectQueryNoLimit), !list.isEmpty else { return [:] }
+        let after: TimeInterval = 60 * 60
+        let near = HKQuery.predicateForSamples(withStart: from.addingTimeInterval(-after), end: to, options: [])
+        // No list of workouts, no telling which readings to leave out: better Apple's figure than a wrong one.
+        guard let workouts = try? await samples(of: HKObjectType.workoutType(), predicate: near, limit: HKObjectQueryNoLimit) else { return [:] }
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        var out: [String: Halves] = [:]
+        for case let s as HKQuantitySample in list {
+            let t = s.startDate
+            if workouts.contains(where: { t >= $0.startDate && t < $0.endDate.addingTimeInterval(after) }) { continue }
+            let v = s.quantity.doubleValue(for: bpm)
+            let day = dayString(t)
+            if isEarly(t) { out[day, default: Halves()].early.append(v) } else { out[day, default: Halves()].late.append(v) }
+        }
+        return out
+    }
+
     // The last 14 mornings, one row each. A number Health doesn't have (or won't share) is left out, so it never overwrites a saved one.
     private func syncRecovery() async -> [String: Any] {
         let now = Date()
+        // Pulse readings run to hundreds a day and this runs after every food he saves: all 14 days once a day, then only today and yesterday. The server keeps the halves it has for the rest.
+        let today = dayString(now)
+        let reach = defaults.string(forKey: "hk.pulseDay") == today ? 1 : 13
+        let pulseFrom = cal.date(byAdding: .day, value: -reach, to: cal.startOfDay(for: now)) ?? cal.startOfDay(for: now)
+        let pulse = await stillPulse(from: pulseFrom, to: now)
         var days: [[String: Any]] = []
         for back in 0..<14 {
             guard let noon = cal.date(byAdding: .day, value: -back, to: cal.startOfDay(for: now).addingTimeInterval(12 * 3600)) else { continue }
@@ -333,26 +393,44 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
             if let h = await sleepHours(from: dayStart.addingTimeInterval(-6 * 3600), to: noon) { row["sleep"] = h }
             let day = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
             if let list = try? await samples(of: q(.heartRateVariabilitySDNN), predicate: day, limit: HKObjectQueryNoLimit) {
-                let v = list.compactMap { $0 as? HKQuantitySample }.map { $0.quantity.doubleValue(for: .secondUnit(with: .milli)) }
-                if !v.isEmpty { row["hrv"] = Int((v.reduce(0.0, +) / Double(v.count)).rounded()) }
+                var halves = Halves()
+                for case let s as HKQuantitySample in list {
+                    let v = s.quantity.doubleValue(for: .secondUnit(with: .milli))
+                    if isEarly(s.startDate) { halves.early.append(v) } else { halves.late.append(v) }
+                }
+                if let all = HealthSync.mean(halves.early + halves.late) { row["hrv"] = Int(all.rounded()) }   // the plain average, for a server that doesn't know the halves
+                add(halves, as: "hrv", to: &row, figure: HealthSync.mean)
             }
             if let list = try? await samples(of: q(.restingHeartRate), predicate: day, limit: 1), let s = list.first as? HKQuantitySample {
                 row["rhr"] = Int(s.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
             }
+            if let halves = pulse[dayString(noon)] { add(halves, as: "rhr", to: &row, figure: HealthSync.resting) }
             if row.isEmpty { continue }
             row["date"] = dayString(noon)
             days.append(row)
         }
         guard !days.isEmpty else { return [:] }
         var out: [String: Any] = [:]
-        if let first = days.first, first["date"] as? String == dayString(now) { out["recovery"] = first }
+        if let first = days.first, first["date"] as? String == today { out["recovery"] = first }
         guard let body = try? JSONSerialization.data(withJSONObject: ["days": days]) else { return out }
         var req = URLRequest(url: URL(string: "https://\(WebContainer.host)/api/health/daily")!)
         req.httpMethod = "PUT"
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(DeviceKey.value, forHTTPHeaderField: "x-gym-key")
-        let saved = (try? await URLSession.shared.data(for: req)).map { ($0.1 as? HTTPURLResponse)?.statusCode == 200 } ?? false
+        var saved = false
+        if let answer = try? await URLSession.shared.data(for: req), (answer.1 as? HTTPURLResponse)?.statusCode == 200 {
+            saved = true
+            let reply = (try? JSONSerialization.jsonObject(with: answer.0)) as? [String: Any] ?? [:]
+            // The server kept the halves, so the older days are done for today. A server that can't keep them yet gets all 14 days again next time.
+            if (reply["split"] as? Bool) == true, !pulse.isEmpty { defaults.set(today, forKey: "hk.pulseDay") }
+            // Show today's figures the way Home does, with the early readings counting more.
+            if var shown = out["recovery"] as? [String: Any], let latest = reply["latest"] as? [String: Any], (latest["date"] as? String) == today {
+                for k in ["hrv", "rhr"] { if let v = latest[k] as? Double { shown[k] = v } }
+                if let notes = latest["notes"] as? [String] { shown["notes"] = notes }
+                out["recovery"] = shown
+            }
+        }
         out["recoverySaved"] = saved
         return out
     }
