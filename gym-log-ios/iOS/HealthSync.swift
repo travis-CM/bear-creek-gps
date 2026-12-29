@@ -4,7 +4,7 @@ import UIKit
 import WebKit
 
 // Apple Health link. Writes Gym Log's food, water, weigh-ins and workouts to Health so other apps (like Crunch) can read them,
-// and reads what the Apple Watch or other apps put in Health (active calories, workouts, weight, sleep, HRV, heart rate, resting pulse) to show in Gym Log.
+// and reads what the Apple Watch or other apps put in Health (active calories, steps, workouts, weight, sleep, HRV, heart rate, resting pulse) to show in Gym Log.
 // Every sample carries a Gym Log sync identifier, and what was written is remembered on the phone, so nothing is written twice.
 final class HealthSync: NSObject, WKScriptMessageHandler {
     static let shared = HealthSync()
@@ -22,7 +22,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         [q(.dietaryEnergyConsumed), q(.dietaryProtein), q(.dietaryFatTotal), q(.dietaryCarbohydrates), q(.bodyMass), q(.dietaryWater), HKObjectType.workoutType()]
     }
     private var readTypes: Set<HKObjectType> {
-        [q(.activeEnergyBurned), q(.bodyMass), HKObjectType.workoutType(), q(.dietaryEnergyConsumed), q(.dietaryProtein),
+        [q(.activeEnergyBurned), q(.stepCount), q(.bodyMass), HKObjectType.workoutType(), q(.dietaryEnergyConsumed), q(.dietaryProtein),
          q(.heartRateVariabilitySDNN), q(.restingHeartRate), q(.heartRate), HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
     }
 
@@ -291,6 +291,23 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         }
     }
 
+    // Health's own total per Central day (the same figure the Health app shows): a minute or a step recorded by both the iPhone and the Watch counts once.
+    private func dailySums(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async -> [String: Double] {
+        await withCheckedContinuation { (c: CheckedContinuation<[String: Double], Never>) in
+            let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: [])
+            let query = HKStatisticsCollectionQuery(quantityType: q(id), quantitySamplePredicate: pred, options: .cumulativeSum,
+                                                    anchorDate: cal.startOfDay(for: from), intervalComponents: DateComponents(day: 1))
+            query.initialResultsHandler = { _, results, _ in
+                var out: [String: Double] = [:]
+                results?.enumerateStatistics(from: from, to: to) { stats, _ in
+                    if let v = stats.sumQuantity()?.doubleValue(for: unit) { out[self.dayString(stats.startDate)] = v }
+                }
+                c.resume(returning: out)
+            }
+            store.execute(query)
+        }
+    }
+
     private func readToday() async -> [String: Any] {
         var out: [String: Any] = [:]
         let now = Date()
@@ -383,6 +400,10 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         let reach = defaults.string(forKey: "hk.pulseDay") == today ? 1 : 13
         let pulseFrom = cal.date(byAdding: .day, value: -reach, to: cal.startOfDay(for: now)) ?? cal.startOfDay(for: now)
         let pulse = await stillPulse(from: pulseFrom, to: now)
+        // Steps and active (Move) calories, one total per day for the same 14 days, so a day he opens the app late (or after a trip) still fills in whole.
+        let actFrom = cal.date(byAdding: .day, value: -13, to: cal.startOfDay(for: now)) ?? cal.startOfDay(for: now)
+        let steps = await dailySums(.stepCount, unit: .count(), from: actFrom, to: now)
+        let active = await dailySums(.activeEnergyBurned, unit: .kilocalorie(), from: actFrom, to: now)
         var days: [[String: Any]] = []
         for back in 0..<14 {
             guard let noon = cal.date(byAdding: .day, value: -back, to: cal.startOfDay(for: now).addingTimeInterval(12 * 3600)) else { continue }
@@ -405,6 +426,8 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
                 row["rhr"] = Int(s.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
             }
             if let halves = pulse[dayString(noon)] { add(halves, as: "rhr", to: &row, figure: HealthSync.resting) }
+            if let v = steps[dayString(noon)] { row["steps"] = Int(v.rounded()) }
+            if let v = active[dayString(noon)] { row["activeCal"] = Int(v.rounded()) }
             if row.isEmpty { continue }
             row["date"] = dayString(noon)
             days.append(row)
