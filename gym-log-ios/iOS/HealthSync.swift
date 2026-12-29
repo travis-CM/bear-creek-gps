@@ -397,7 +397,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
         let now = Date()
         // Pulse readings run to hundreds a day and this runs after every food he saves: all 14 days once a day, then only today and yesterday. The server keeps the halves it has for the rest.
         let today = dayString(now)
-        let reach = defaults.string(forKey: "hk.pulseDay") == today ? 1 : 13
+        let reach = defaults.string(forKey: "hk.pulseDay2") == today ? 1 : 13
         let pulseFrom = cal.date(byAdding: .day, value: -reach, to: cal.startOfDay(for: now)) ?? cal.startOfDay(for: now)
         let pulse = await stillPulse(from: pulseFrom, to: now)
         // Steps and active (Move) calories, one total per day for the same 14 days, so a day he opens the app late (or after a trip) still fills in whole.
@@ -422,10 +422,17 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
                 if let all = HealthSync.mean(halves.early + halves.late) { row["hrv"] = Int(all.rounded()) }   // the plain average, for a server that doesn't know the halves
                 add(halves, as: "hrv", to: &row, figure: HealthSync.mean)
             }
-            if let list = try? await samples(of: q(.restingHeartRate), predicate: day, limit: 1), let s = list.first as? HKQuantitySample {
-                row["rhr"] = Int(s.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
+            // Apple can update the day's resting heart rate during the day: the lowest figure it gave counts (Travis, Dec 29: "Use the lowest")
+            if let list = try? await samples(of: q(.restingHeartRate), predicate: day, limit: HKObjectQueryNoLimit) {
+                let vals = list.compactMap { ($0 as? HKQuantitySample)?.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute())) }
+                if let m = vals.min() { row["rhr"] = Int(m.rounded()) }
             }
             if let halves = pulse[dayString(noon)] { add(halves, as: "rhr", to: &row, figure: HealthSync.resting) }
+            // The day's lowest resting reading: the second-lowest still reading (from 3 readings up), so one stray low sample can't set the day
+            if let halves = pulse[dayString(noon)] {
+                let all = (halves.early + halves.late).sorted()
+                if all.count >= 3 { row["rhrLow"] = Int(all[1].rounded()); row["rhrLowN"] = all.count }
+            }
             if let v = steps[dayString(noon)] { row["steps"] = Int(v.rounded()) }
             if let v = active[dayString(noon)] { row["activeCal"] = Int(v.rounded()) }
             if row.isEmpty { continue }
@@ -446,7 +453,7 @@ final class HealthSync: NSObject, WKScriptMessageHandler {
             saved = true
             let reply = (try? JSONSerialization.jsonObject(with: answer.0)) as? [String: Any] ?? [:]
             // The server kept the halves, so the older days are done for today. A server that can't keep them yet gets all 14 days again next time.
-            if (reply["split"] as? Bool) == true, !pulse.isEmpty { defaults.set(today, forKey: "hk.pulseDay") }
+            if (reply["split"] as? Bool) == true, !pulse.isEmpty { defaults.set(today, forKey: "hk.pulseDay2") }
             // Show today's figures the way Home does, with the early readings counting more.
             if var shown = out["recovery"] as? [String: Any], let latest = reply["latest"] as? [String: Any], (latest["date"] as? String) == today {
                 for k in ["hrv", "rhr"] { if let v = latest[k] as? Double { shown[k] = v } }
