@@ -18,6 +18,7 @@ struct WebContainer: UIViewRepresentable {
         cfg.userContentController.add(HealthSync.shared, name: "health")   // page pings when food or sets change
         cfg.userContentController.add(ScreenAwake.shared, name: "awake")  // form coach keeps the screen on while filming
         cfg.userContentController.add(RestAlert.shared, name: "rest")     // rest timer: seconds left, 0 = cancelled
+        cfg.userContentController.add(SaveFile.shared, name: "save")      // the backup file: downloaded to disk, then the share sheet
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.isOpaque = false
         wv.backgroundColor = UIColor(red: 0.027, green: 0.047, blue: 0.035, alpha: 1)
@@ -32,6 +33,7 @@ struct WebContainer: UIViewRepresentable {
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.revive),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
         HealthSync.shared.webView = wv
+        SaveFile.shared.webView = wv
         // The site only answers devices he has paired (see DeviceKey.swift). A new one shows a box for the 6-digit code from a device that is already in.
         let props: [HTTPCookiePropertyKey: Any] = [.domain: WebContainer.host, .path: "/", .name: "gymkey",
             .value: DeviceKey.value, .secure: "TRUE", .expires: Date().addingTimeInterval(60*60*24*3650)]
@@ -156,5 +158,75 @@ final class RestAlert: NSObject, WKScriptMessageHandler, UNUserNotificationCente
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+}
+
+/// The backup file (web/public/backup.js). A web view can't save a file by itself, so the app downloads it straight to disk,
+/// checks that it is whole, and opens the share sheet (Save to Files, AirDrop, Mail). The page is told how it went: "done", "cancel" or "fail".
+final class SaveFile: NSObject, WKScriptMessageHandler, WKDownloadDelegate {
+    static let shared = SaveFile()
+    weak var webView: WKWebView?
+    private var running: WKDownload?   // held while it runs
+    private var file: URL?
+
+    // The page sends {path: "/api/backup?photos=1"}. Only the site's own page may ask, and only for the backup.
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard running == nil, message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == WebContainer.host,
+              let body = message.body as? [String: Any], let path = body["path"] as? String,
+              path == "/api/backup?photos=1" || path == "/api/backup?photos=0",
+              let url = URL(string: "https://\(WebContainer.host)\(path)"), let wv = webView else { return }
+        clean()
+        wv.startDownload(using: URLRequest(url: url)) { d in   // sends the page's own cookie, which is the device key
+            d.delegate = self
+            self.running = d
+        }
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping (URL?) -> Void) {
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { completionHandler(nil); finish("fail"); return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let to = dir.appendingPathComponent((suggestedFilename as NSString).lastPathComponent)
+            file = to
+            completionHandler(to)
+        } catch { completionHandler(nil); finish("fail") }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) { finish("fail") }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let url = file, isWhole(url), let wv = webView, var top = wv.window?.rootViewController else { finish("fail"); return }
+        while let next = top.presentedViewController { top = next }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = wv   // an iPad shows it as a popover and needs a place for it
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: wv.bounds.midX, y: wv.bounds.midY, width: 1, height: 1)
+        sheet.popoverPresentationController?.permittedArrowDirections = []
+        sheet.completionWithItemsHandler = { _, done, _, error in
+            self.finish(done ? "done" : error != nil ? "fail" : "cancel")
+        }
+        top.present(sheet, animated: true)
+    }
+
+    // A whole file ends with its own "complete" line; one that was cut short does not.
+    private func isWhole(_ url: URL) -> Bool {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? h.close() }
+        guard let size = try? h.seekToEnd(), (try? h.seek(toOffset: size > 4000 ? size - 4000 : 0)) != nil,
+              let tail = try? h.readToEnd() else { return false }
+        let text = String(decoding: tail, as: UTF8.self)
+        return text.contains("\nCOMMIT;\n-- complete: ") && text.hasSuffix("\n")
+    }
+
+    // The app's own copy goes once it is saved, or when the next one starts. After "cancel" it stays until then: he may have backed out of one way of saving with the share sheet still open.
+    private func clean() {
+        if let url = file { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        file = nil
+    }
+    private func finish(_ how: String) {
+        if how != "cancel" { clean() }
+        running = nil
+        webView?.evaluateJavaScript("window.gymBackup && window.gymBackup.saved('\(how)')", completionHandler: nil)
     }
 }
